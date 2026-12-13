@@ -44,6 +44,20 @@ The expected response is:
 RustyRouter is healthy!
 ```
 
+## Interactive API documentation
+
+With the server running, open Swagger UI at:
+
+```text
+http://127.0.0.1:8080/swagger-ui
+```
+
+The generated OpenAPI document is available at:
+
+```text
+http://127.0.0.1:8080/api-doc/openapi.json
+```
+
 You can also open `http://127.0.0.1:8080/health` in a browser.
 
 ## Development commands
