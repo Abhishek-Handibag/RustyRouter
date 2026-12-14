@@ -1,16 +1,23 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use utoipa::ToSchema;
 
 pub const MAX_MESSAGES: usize = 100;
 pub const MAX_MODEL_LENGTH: usize = 256;
 pub const MAX_CONTENT_LENGTH: usize = 32_000;
 
-#[derive(Debug, Deserialize, ToSchema)]
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct ChatCompletionRequest {
     /// Model identifier requested by the client.
     pub model: String,
     /// Conversation messages in order.
     pub messages: Vec<ChatMessage>,
+    /// Other OpenAI Chat Completions options are passed through to the provider.
+    #[serde(flatten)]
+    #[schema(value_type = Object)]
+    pub options: HashMap<String, Value>,
 }
 
 impl ChatCompletionRequest {
@@ -28,6 +35,11 @@ impl ChatCompletionRequest {
         if self.messages.len() > MAX_MESSAGES {
             return Err(crate::errors::ApiError::invalid_request(
                 "messages may contain at most 100 entries",
+            ));
+        }
+        if self.options.get("stream").and_then(Value::as_bool) == Some(true) {
+            return Err(crate::errors::ApiError::invalid_request(
+                "streaming is not supported yet",
             ));
         }
         for (index, message) in self.messages.iter().enumerate() {

@@ -29,6 +29,39 @@ impl ApiError {
             error_type: "invalid_request_error",
         }
     }
+
+    pub fn provider_not_configured() -> Self {
+        Self {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            message: "OpenAI provider is not configured".into(),
+            error_type: "service_unavailable_error",
+        }
+    }
+
+    pub fn provider_rate_limited() -> Self {
+        Self {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            message: "The upstream provider is temporarily rate limited".into(),
+            error_type: "service_unavailable_error",
+        }
+    }
+
+    pub fn provider_timeout() -> Self {
+        Self {
+            status: StatusCode::GATEWAY_TIMEOUT,
+            message: "The upstream provider timed out".into(),
+            error_type: "gateway_timeout_error",
+        }
+    }
+
+    pub fn upstream_error() -> Self {
+        Self {
+            status: StatusCode::BAD_GATEWAY,
+            message: "The upstream provider returned an invalid response or could not be reached"
+                .into(),
+            error_type: "upstream_error",
+        }
+    }
 }
 
 #[derive(Serialize, ToSchema)]
