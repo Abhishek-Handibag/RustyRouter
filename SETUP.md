@@ -16,7 +16,9 @@ If Rust is not installed, install Rust with `rustup` and reopen your terminal.
 
 ## Run the application
 
-From the repository root:
+Copy `.env.example` to `.env` and set `OPENAI_API_KEY` to your OpenAI API key. The `.env` file is ignored by Git. `OPENAI_MODEL` defaults to `gpt-6-luna`, a low-cost model; set it in `.env` to select another OpenAI model.
+
+From the repository root, start the server:
 
 ```text
 cargo run
@@ -26,6 +28,14 @@ Cargo installs the dependencies, builds the application, and starts the server o
 
 ```text
 http://127.0.0.1:8080
+```
+
+The gateway accepts the client's `model` field as an alias and sends requests to the configured `OPENAI_MODEL` upstream. Common Chat Completions options are forwarded. Streaming requests are not supported yet.
+
+For example, send a chat request with `model` set to any client-facing alias:
+
+```text
+curl http://127.0.0.1:8080/v1/chat/completions -H "Content-Type: application/json" -d "{\"model\":\"default\",\"messages\":[{\"role\":\"user\",\"content\":\"Hello!\"}]}"
 ```
 
 ## Verify the server
