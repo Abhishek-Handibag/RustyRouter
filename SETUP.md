@@ -30,12 +30,18 @@ Cargo installs the dependencies, builds the application, and starts the server o
 http://127.0.0.1:8080
 ```
 
-The gateway accepts the client's `model` field as an alias and sends requests to the configured `OPENAI_MODEL` upstream. Common Chat Completions options are forwarded. Streaming requests are not supported yet.
+The gateway accepts the client's `model` field as an alias and sends requests to the configured `OPENAI_MODEL` upstream. Common Chat Completions options are forwarded. Set `stream` to `true` to receive OpenAI server-sent events as they arrive.
 
 For example, send a chat request with `model` set to any client-facing alias:
 
 ```text
 curl http://127.0.0.1:8080/v1/chat/completions -H "Content-Type: application/json" -d "{\"model\":\"default\",\"messages\":[{\"role\":\"user\",\"content\":\"Hello!\"}]}"
+```
+
+For a streamed response, add `-N` to disable curl's output buffering and set `stream` to `true`:
+
+```text
+curl -N http://127.0.0.1:8080/v1/chat/completions -H "Content-Type: application/json" -d "{\"model\":\"default\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"Hello!\"}]}"
 ```
 
 ## Verify the server
