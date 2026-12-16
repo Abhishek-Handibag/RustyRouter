@@ -14,6 +14,9 @@ pub struct ChatCompletionRequest {
     pub model: String,
     /// Conversation messages in order.
     pub messages: Vec<ChatMessage>,
+    /// Return the completion as server-sent events when true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<bool>,
     /// Other OpenAI Chat Completions options are passed through to the provider.
     #[serde(flatten)]
     #[schema(value_type = Object)]
@@ -37,11 +40,6 @@ impl ChatCompletionRequest {
                 "messages may contain at most 100 entries",
             ));
         }
-        if self.options.get("stream").and_then(Value::as_bool) == Some(true) {
-            return Err(crate::errors::ApiError::invalid_request(
-                "streaming is not supported yet",
-            ));
-        }
         for (index, message) in self.messages.iter().enumerate() {
             if message.content.len() > MAX_CONTENT_LENGTH {
                 return Err(crate::errors::ApiError::invalid_request(format!(
@@ -50,6 +48,10 @@ impl ChatCompletionRequest {
             }
         }
         Ok(())
+    }
+
+    pub fn stream_requested(&self) -> bool {
+        self.stream.unwrap_or(false)
     }
 }
 

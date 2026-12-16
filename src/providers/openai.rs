@@ -31,6 +31,37 @@ impl OpenAiProvider {
         &self,
         request: &ChatCompletionRequest,
     ) -> Result<Value, ApiError> {
+        let mut response = self.send_completion(request).await?;
+
+        if response
+            .content_length()
+            .is_some_and(|length| length > MAX_UPSTREAM_RESPONSE_BYTES as u64)
+        {
+            return Err(ApiError::upstream_error());
+        }
+
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(map_transport_error)? {
+            if body.len().saturating_add(chunk.len()) > MAX_UPSTREAM_RESPONSE_BYTES {
+                return Err(ApiError::upstream_error());
+            }
+            body.extend_from_slice(&chunk);
+        }
+
+        serde_json::from_slice(&body).map_err(|_| ApiError::upstream_error())
+    }
+
+    pub async fn chat_completion_stream(
+        &self,
+        request: &ChatCompletionRequest,
+    ) -> Result<reqwest::Response, ApiError> {
+        self.send_completion(request).await
+    }
+
+    async fn send_completion(
+        &self,
+        request: &ChatCompletionRequest,
+    ) -> Result<reqwest::Response, ApiError> {
         let api_key = self
             .api_key
             .as_deref()
@@ -43,7 +74,7 @@ impl OpenAiProvider {
         // The gateway's configured upstream model is used for all inbound model aliases.
         object.insert("model".to_owned(), Value::String(self.model.clone()));
 
-        let mut response = self
+        let response = self
             .client
             .post(CHAT_COMPLETIONS_URL)
             .bearer_auth(api_key)
@@ -68,22 +99,7 @@ impl OpenAiProvider {
             });
         }
 
-        if response
-            .content_length()
-            .is_some_and(|length| length > MAX_UPSTREAM_RESPONSE_BYTES as u64)
-        {
-            return Err(ApiError::upstream_error());
-        }
-
-        let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(map_transport_error)? {
-            if body.len().saturating_add(chunk.len()) > MAX_UPSTREAM_RESPONSE_BYTES {
-                return Err(ApiError::upstream_error());
-            }
-            body.extend_from_slice(&chunk);
-        }
-
-        serde_json::from_slice(&body).map_err(|_| ApiError::upstream_error())
+        Ok(response)
     }
 }
 
