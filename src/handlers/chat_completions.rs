@@ -11,6 +11,7 @@ use axum::{
 #[utoipa::path(
     post,
     path = "/v1/chat/completions",
+    security(("gateway_bearer" = [])),
     request_body = ChatCompletionRequest,
     responses(
         (status = 200, description = "JSON completion or server-sent event stream", content(
@@ -18,9 +19,10 @@ use axum::{
             (String = "text/event-stream")
         )),
         (status = 400, description = "Invalid request", body = crate::errors::ErrorEnvelope),
+        (status = 401, description = "Missing or invalid bearer token", body = crate::errors::ErrorEnvelope),
         (status = 413, description = "Request body exceeds 1 MiB"),
         (status = 502, description = "Upstream provider error"),
-        (status = 503, description = "Provider is not configured or is rate limited"),
+        (status = 503, description = "Gateway authentication or provider is not configured, or provider is rate limited"),
         (status = 504, description = "Upstream provider timeout")
     )
 )]
