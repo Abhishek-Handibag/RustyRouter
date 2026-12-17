@@ -16,7 +16,7 @@ If Rust is not installed, install Rust with `rustup` and reopen your terminal.
 
 ## Run the application
 
-Copy `.env.example` to `.env` and set `OPENAI_API_KEY` to your OpenAI API key. The `.env` file is ignored by Git. `OPENAI_MODEL` defaults to `gpt-6-luna`, a low-cost model; set it in `.env` to select another OpenAI model.
+Copy `.env.example` to `.env` and set `OPENAI_API_KEY` to your OpenAI API key and `GATEWAY_API_KEY` to a unique, high-entropy client token of at least 32 characters. The example placeholder and shorter values are rejected, so chat requests remain locked until a valid key is set. The `.env` file is ignored by Git. `OPENAI_MODEL` defaults to `gpt-6-luna`, a low-cost model; set it in `.env` to select another OpenAI model.
 
 From the repository root, start the server:
 
@@ -30,18 +30,20 @@ Cargo installs the dependencies, builds the application, and starts the server o
 http://127.0.0.1:8080
 ```
 
+The gateway requires `Authorization: Bearer <GATEWAY_API_KEY>` on chat-completions requests. `/health` and the Swagger UI remain public. If `GATEWAY_API_KEY` is missing, chat requests fail closed with `503 Service Unavailable`.
+
 The gateway accepts the client's `model` field as an alias and sends requests to the configured `OPENAI_MODEL` upstream. Common Chat Completions options are forwarded. Set `stream` to `true` to receive OpenAI server-sent events as they arrive.
 
 For example, send a chat request with `model` set to any client-facing alias:
 
 ```text
-curl http://127.0.0.1:8080/v1/chat/completions -H "Content-Type: application/json" -d "{\"model\":\"default\",\"messages\":[{\"role\":\"user\",\"content\":\"Hello!\"}]}"
+curl http://127.0.0.1:8080/v1/chat/completions -H "Authorization: Bearer YOUR_GATEWAY_API_KEY" -H "Content-Type: application/json" -d "{\"model\":\"default\",\"messages\":[{\"role\":\"user\",\"content\":\"Hello!\"}]}"
 ```
 
 For a streamed response, add `-N` to disable curl's output buffering and set `stream` to `true`:
 
 ```text
-curl -N http://127.0.0.1:8080/v1/chat/completions -H "Content-Type: application/json" -d "{\"model\":\"default\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"Hello!\"}]}"
+curl -N http://127.0.0.1:8080/v1/chat/completions -H "Authorization: Bearer YOUR_GATEWAY_API_KEY" -H "Content-Type: application/json" -d "{\"model\":\"default\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"Hello!\"}]}"
 ```
 
 ## Verify the server
