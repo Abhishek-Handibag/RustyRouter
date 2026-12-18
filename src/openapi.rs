@@ -11,7 +11,11 @@ use crate::{
 
 #[derive(OpenApi)]
 #[openapi(
-    paths(handlers::health::health, handlers::chat_completions::chat_completions),
+    paths(
+        handlers::health::health,
+        handlers::chat_completions::chat_completions,
+        handlers::models::list_models
+    ),
     modifiers(&BearerAuthAddon),
     components(schemas(
         ChatCompletionRequest,
@@ -20,7 +24,9 @@ use crate::{
         ChatCompletionResponse,
         ChatCompletionChoice,
         ErrorEnvelope,
-        ErrorBody
+        ErrorBody,
+        crate::models::ModelList,
+        crate::models::Model
     )),
     info(
         title = "RustyRouter API",

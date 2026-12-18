@@ -86,3 +86,17 @@ pub struct ChatCompletionChoice {
     pub message: ChatMessage,
     pub finish_reason: &'static str,
 }
+
+#[derive(Serialize, ToSchema)]
+pub struct ModelList {
+    pub object: &'static str,
+    pub data: Vec<Model>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct Model {
+    pub id: String,
+    pub object: &'static str,
+    pub created: u64,
+    pub owned_by: &'static str,
+}

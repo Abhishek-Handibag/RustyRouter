@@ -7,7 +7,7 @@ use axum::{
 use utoipa_swagger_ui::SwaggerUi;
 
 use crate::{
-    handlers::{chat_completions, health},
+    handlers::{chat_completions, health, list_models},
     middleware::auth::{GatewayAuth, require_bearer_token},
     openapi::ApiDoc,
     providers::openai::OpenAiProvider,
@@ -17,6 +17,7 @@ use utoipa::OpenApi;
 pub fn router(provider: OpenAiProvider, gateway_auth: GatewayAuth) -> Router {
     let protected_chat_routes = Router::new()
         .route("/v1/chat/completions", post(chat_completions))
+        .route("/v1/models", get(list_models))
         .route_layer(from_fn_with_state(gateway_auth, require_bearer_token));
 
     Router::new()
