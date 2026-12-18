@@ -27,6 +27,10 @@ impl OpenAiProvider {
         })
     }
 
+    pub fn model_name(&self) -> &str {
+        &self.model
+    }
+
     pub async fn chat_completion(
         &self,
         request: &ChatCompletionRequest,
