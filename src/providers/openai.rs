@@ -12,6 +12,7 @@ pub struct OpenAiProvider {
     client: Client,
     api_key: Option<String>,
     model: String,
+    max_completion_tokens: u32,
 }
 
 impl OpenAiProvider {
@@ -24,6 +25,7 @@ impl OpenAiProvider {
             client,
             api_key: config.openai_api_key,
             model: config.openai_model,
+            max_completion_tokens: config.max_completion_tokens,
         })
     }
 
@@ -66,6 +68,7 @@ impl OpenAiProvider {
         &self,
         request: &ChatCompletionRequest,
     ) -> Result<reqwest::Response, ApiError> {
+        let completion_token_limit = request.completion_token_limit(self.max_completion_tokens)?;
         let api_key = self
             .api_key
             .as_deref()
@@ -77,6 +80,12 @@ impl OpenAiProvider {
             .ok_or_else(ApiError::upstream_error)?;
         // The gateway's configured upstream model is used for all inbound model aliases.
         object.insert("model".to_owned(), Value::String(self.model.clone()));
+        // Normalize the legacy alias and apply the gateway default/ceiling upstream.
+        object.remove("max_tokens");
+        object.insert(
+            "max_completion_tokens".to_owned(),
+            Value::from(completion_token_limit),
+        );
 
         let response = self
             .client

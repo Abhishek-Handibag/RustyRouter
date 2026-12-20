@@ -17,6 +17,9 @@ pub struct ChatCompletionRequest {
     /// Return the completion as server-sent events when true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream: Option<bool>,
+    /// Maximum tokens to generate. Requests above the configured gateway limit are rejected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_completion_tokens: Option<u32>,
     /// Other OpenAI Chat Completions options are passed through to the provider.
     #[serde(flatten)]
     #[schema(value_type = Object)]
@@ -52,6 +55,48 @@ impl ChatCompletionRequest {
 
     pub fn stream_requested(&self) -> bool {
         self.stream.unwrap_or(false)
+    }
+
+    pub fn completion_token_limit(
+        &self,
+        gateway_limit: u32,
+    ) -> Result<u32, crate::errors::ApiError> {
+        let legacy_limit = self.options.get("max_tokens");
+        if self.max_completion_tokens.is_some() && legacy_limit.is_some() {
+            return Err(crate::errors::ApiError::invalid_request(
+                "provide only one of max_completion_tokens or max_tokens",
+            ));
+        }
+
+        let requested_limit = if let Some(limit) = self.max_completion_tokens {
+            Some(u64::from(limit))
+        } else {
+            legacy_limit
+                .map(|value| {
+                    value.as_u64().ok_or_else(|| {
+                        crate::errors::ApiError::invalid_request(
+                            "max_tokens must be a positive integer",
+                        )
+                    })
+                })
+                .transpose()?
+        };
+
+        let Some(requested_limit) = requested_limit else {
+            return Ok(gateway_limit);
+        };
+        if requested_limit == 0 {
+            return Err(crate::errors::ApiError::invalid_request(
+                "completion token limit must be greater than zero",
+            ));
+        }
+        if requested_limit > u64::from(gateway_limit) {
+            return Err(crate::errors::ApiError::invalid_request(format!(
+                "completion token limit cannot exceed the gateway maximum of {gateway_limit}"
+            )));
+        }
+
+        Ok(requested_limit as u32)
     }
 }
 

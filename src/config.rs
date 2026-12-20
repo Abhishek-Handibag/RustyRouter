@@ -1,12 +1,15 @@
 use std::env;
 
 pub const DEFAULT_OPENAI_MODEL: &str = "gpt-6-luna";
+pub const DEFAULT_MAX_COMPLETION_TOKENS: u32 = 4_096;
+pub const HARD_MAX_COMPLETION_TOKENS: u32 = 128_000;
 
 #[derive(Clone)]
 pub struct Config {
     pub gateway_api_key: Option<String>,
     pub openai_api_key: Option<String>,
     pub openai_model: String,
+    pub max_completion_tokens: u32,
 }
 
 impl Config {
@@ -26,11 +29,33 @@ impl Config {
             .map(|model| model.trim().to_owned())
             .filter(|model| !model.is_empty())
             .unwrap_or_else(|| DEFAULT_OPENAI_MODEL.to_owned());
+        let max_completion_tokens = match env::var("MAX_COMPLETION_TOKENS") {
+            Ok(value) => match value.parse::<u32>() {
+                Ok(value) if (1..=HARD_MAX_COMPLETION_TOKENS).contains(&value) => value,
+                _ => {
+                    tracing::warn!(
+                        default = DEFAULT_MAX_COMPLETION_TOKENS,
+                        maximum = HARD_MAX_COMPLETION_TOKENS,
+                        "Ignoring invalid MAX_COMPLETION_TOKENS value"
+                    );
+                    DEFAULT_MAX_COMPLETION_TOKENS
+                }
+            },
+            Err(env::VarError::NotPresent) => DEFAULT_MAX_COMPLETION_TOKENS,
+            Err(env::VarError::NotUnicode(_)) => {
+                tracing::warn!(
+                    default = DEFAULT_MAX_COMPLETION_TOKENS,
+                    "Ignoring non-Unicode MAX_COMPLETION_TOKENS value"
+                );
+                DEFAULT_MAX_COMPLETION_TOKENS
+            }
+        };
 
         Self {
             gateway_api_key,
             openai_api_key,
             openai_model,
+            max_completion_tokens,
         }
     }
 }
