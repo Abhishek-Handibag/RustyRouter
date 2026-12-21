@@ -9,6 +9,10 @@ pub struct Config {
     pub gateway_api_key: Option<String>,
     pub openai_api_key: Option<String>,
     pub openai_model: String,
+    pub gemini_api_key: Option<String>,
+    pub gemini_model: Option<String>,
+    pub anthropic_api_key: Option<String>,
+    pub anthropic_model: Option<String>,
     pub max_completion_tokens: u32,
 }
 
@@ -24,6 +28,22 @@ impl Config {
             .ok()
             .map(|key| key.trim().to_owned())
             .filter(|key| !key.is_empty());
+        let gemini_api_key = env::var("GEMINI_API_KEY")
+            .ok()
+            .map(|key| key.trim().to_owned())
+            .filter(|key| !key.is_empty());
+        let gemini_model = env::var("GEMINI_MODEL")
+            .ok()
+            .map(|model| model.trim().to_owned())
+            .filter(|model| !model.is_empty());
+        let anthropic_api_key = env::var("ANTHROPIC_API_KEY")
+            .ok()
+            .map(|key| key.trim().to_owned())
+            .filter(|key| !key.is_empty());
+        let anthropic_model = env::var("ANTHROPIC_MODEL")
+            .ok()
+            .map(|model| model.trim().to_owned())
+            .filter(|model| !model.is_empty());
         let openai_model = env::var("OPENAI_MODEL")
             .ok()
             .map(|model| model.trim().to_owned())
@@ -55,6 +75,10 @@ impl Config {
             gateway_api_key,
             openai_api_key,
             openai_model,
+            gemini_api_key,
+            gemini_model,
+            anthropic_api_key,
+            anthropic_model,
             max_completion_tokens,
         }
     }
