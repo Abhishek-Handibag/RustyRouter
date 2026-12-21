@@ -16,9 +16,11 @@ If Rust is not installed, install Rust with `rustup` and reopen your terminal.
 
 ## Run the application
 
-Copy `.env.example` to `.env` and set `OPENAI_API_KEY` to your OpenAI API key and `GATEWAY_API_KEY` to a unique, high-entropy client token of at least 32 characters. The example placeholder and shorter values are rejected, so chat requests remain locked until a valid key is set. The `.env` file is ignored by Git. `OPENAI_MODEL` defaults to `gpt-6-luna`, a low-cost model; set it in `.env` to select another OpenAI model.
+Copy `.env.example` to `.env` and set `OPENAI_API_KEY` to your OpenAI API key and `GATEWAY_API_KEY` to a unique, high-entropy client token of at least 32 characters. The example placeholder and shorter values are rejected, so protected routes remain locked until a valid key is set. The `.env` file is ignored by Git. `OPENAI_MODEL` defaults to `gpt-6-luna`; set it in `.env` to select another OpenAI model.
 
 `MAX_COMPLETION_TOKENS` defaults to `4096` and sets both the gateway default and maximum accepted output-token request. Set it from `1` to `128000`. Requests omitting both `max_completion_tokens` and the legacy `max_tokens` receive this default; requests exceeding it are rejected with `400`.
+
+Gemini and Anthropic routes are optional. Set both the provider API key and model (`GEMINI_API_KEY` with `GEMINI_MODEL`, or `ANTHROPIC_API_KEY` with `ANTHROPIC_MODEL`) to expose that provider through `/v1/models`. Clients select a configured route with a prefixed model ID such as `gemini/<model>` or `anthropic/<model>`. The Anthropic route currently uses Anthropic's OpenAI compatibility layer, which Anthropic describes as intended for evaluation rather than most production use cases.
 
 From the repository root, start the server:
 
@@ -32,9 +34,9 @@ Cargo installs the dependencies, builds the application, and starts the server o
 http://127.0.0.1:8080
 ```
 
-The gateway requires `Authorization: Bearer <GATEWAY_API_KEY>` on chat-completions requests. `/health` and the Swagger UI remain public. If `GATEWAY_API_KEY` is missing, chat requests fail closed with `503 Service Unavailable`.
+The gateway requires `Authorization: Bearer <GATEWAY_API_KEY>` on `/v1/chat/completions` and `/v1/models`. `/health` and the Swagger UI remain public. If `GATEWAY_API_KEY` is missing, protected requests fail closed with `503 Service Unavailable`.
 
-List the configured upstream model with the same bearer token:
+List configured upstream models with the same bearer token:
 
 ```text
 curl http://127.0.0.1:8080/v1/models -H "Authorization: Bearer YOUR_GATEWAY_API_KEY"

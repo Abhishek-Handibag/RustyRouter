@@ -1,11 +1,11 @@
 # RustyRouter
 
-RustyRouter is an OpenAI-compatible LLM gateway built with Rust, Axum, and Tokio. It currently forwards chat completions to one configured OpenAI model, supports server-sent event streaming, and protects model and completion endpoints with a bearer token.
+RustyRouter is an OpenAI-style LLM gateway built with Rust, Axum, and Tokio. It routes chat completions to configured OpenAI, Gemini, or Anthropic-compatible models, supports server-sent event streaming, and protects model and completion endpoints with a bearer token.
 
 ## Features
 
 - `POST /v1/chat/completions` with JSON and streaming responses
-- `GET /v1/models` lists the configured upstream model
+- `GET /v1/models` lists configured upstream models
 - Bearer token authentication for gateway API routes
 - Configurable completion-token default and maximum
 - Swagger UI and generated OpenAPI document
@@ -35,6 +35,8 @@ It listens on `http://127.0.0.1:8080`.
 | `OPENAI_API_KEY` | unset | OpenAI credential used for upstream requests |
 | `GATEWAY_API_KEY` | unset | Required bearer token for `/v1/chat/completions` and `/v1/models`; must be at least 32 characters |
 | `OPENAI_MODEL` | `gpt-6-luna` | Upstream model used for all client model aliases |
+| `GEMINI_API_KEY`, `GEMINI_MODEL` | unset | Optional Gemini route, advertised as `gemini/<GEMINI_MODEL>` |
+| `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | unset | Optional Anthropic route, advertised as `anthropic/<ANTHROPIC_MODEL>` |
 | `MAX_COMPLETION_TOKENS` | `4096` | Default and maximum accepted completion token count; valid range is 1 to 128000 |
 | `RUST_LOG` | `info` | Tracing log filter, such as `debug` |
 
@@ -48,7 +50,7 @@ If `MAX_COMPLETION_TOKENS` is invalid, the gateway logs a warning and uses `4096
 Authorization: Bearer YOUR_GATEWAY_API_KEY
 ```
 
-List the configured model:
+List configured models:
 
 ```text
 curl http://127.0.0.1:8080/v1/models -H "Authorization: Bearer YOUR_GATEWAY_API_KEY"
@@ -60,7 +62,9 @@ Create a completion:
 curl http://127.0.0.1:8080/v1/chat/completions -H "Authorization: Bearer YOUR_GATEWAY_API_KEY" -H "Content-Type: application/json" -d "{\"model\":\"default\",\"messages\":[{\"role\":\"user\",\"content\":\"Hello!\"}]}"
 ```
 
-The request's `model` is a client-facing alias; RustyRouter sends requests to `OPENAI_MODEL`. Other Chat Completions options are forwarded. The legacy `max_tokens` option is normalized to `max_completion_tokens`.
+The default OpenAI route accepts a client-facing model alias and sends requests to `OPENAI_MODEL`. To select another configured provider, use the exact prefixed model ID returned by `/v1/models`, such as `gemini/gemini-3-flash-preview` or `anthropic/claude-sonnet-4-6`. Other Chat Completions options are forwarded. The legacy `max_tokens` option is normalized to `max_completion_tokens`.
+
+Gemini uses Google's OpenAI-compatible endpoint. Anthropic uses its OpenAI compatibility layer, which Anthropic positions mainly for evaluating Claude with OpenAI clients rather than as a long-term production interface. A native Anthropic Messages adapter is a future step for production Claude use.
 
 For streaming, set `stream` to `true` and use `curl -N` to disable client-side output buffering:
 
@@ -81,3 +85,5 @@ cargo test
 ```
 
 See [SETUP.md](SETUP.md) for platform-specific setup, health checks, and logging instructions.
+
+See the [engineering guide](docs/README.md) for architecture, security practices, module responsibilities, and known limitations.
