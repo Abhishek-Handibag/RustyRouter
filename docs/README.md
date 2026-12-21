@@ -1,0 +1,82 @@
+# RustyRouter Engineering Guide
+
+This is the maintained engineering guide for RustyRouter. Read it before changing the code. The root [`AGENTS.md`](../AGENTS.md) directs coding agents here at the start of repository work.
+
+## Project overview
+
+RustyRouter is an OpenAI-style LLM gateway implemented with Rust, Axum, and Tokio. It accepts chat-completion requests, selects a configured provider, applies gateway authentication and completion-token limits, and returns JSON or server-sent events.
+
+## Current features
+
+- `GET /health` is public.
+- `GET /v1/models` requires a gateway bearer token and lists configured providers that have both a model and provider key.
+- `POST /v1/chat/completions` requires a gateway bearer token. It supports buffered JSON and streamed server-sent event responses.
+- Swagger UI is served at `/swagger-ui`; the generated OpenAPI document is at `/api-doc/openapi.json`. Both are public. The protected operations in Swagger declare bearer authentication.
+- OpenAI is the default route. A client model without a provider prefix is treated as an OpenAI alias and mapped to `OPENAI_MODEL`.
+- Explicit provider model IDs are selected by prefix and must match the configured model exactly: `gemini/<GEMINI_MODEL>` and `anthropic/<ANTHROPIC_MODEL>`. `openai/<OPENAI_MODEL>` is also accepted.
+- Gemini and Anthropic currently use their OpenAI-compatible chat-completions endpoints. The Anthropic compatibility layer is intended mainly for evaluation; production Claude support should use Anthropic's native Messages API.
+- Other request options are passed through. The gateway normalizes `max_tokens` to `max_completion_tokens` and applies a configured default and ceiling.
+
+## Configuration
+
+Configuration is loaded from environment variables, with `.env` loaded for local development. Real `.env` files are ignored by Git; `.env.example` contains placeholders only.
+
+| Variable | Behavior |
+| --- | --- |
+| `GATEWAY_API_KEY` | Required for protected routes. Values shorter than 32 characters and the example placeholder are treated as unconfigured. |
+| `OPENAI_API_KEY` | Enables the default OpenAI route. |
+| `OPENAI_MODEL` | OpenAI upstream model; defaults to `gpt-6-luna`. |
+| `GEMINI_API_KEY`, `GEMINI_MODEL` | Both must be set to expose a Gemini route. |
+| `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | Both must be set to expose an Anthropic compatibility route. |
+| `MAX_COMPLETION_TOKENS` | Default and maximum output limit, from 1 through 128,000; defaults to 4,096. Invalid values log a warning and use the default. |
+| `RUST_LOG` | Tracing filter; defaults to `info`. |
+
+Provider routes are listed only when their provider key and model are both configured. Provider credentials are server-side; clients send only `GATEWAY_API_KEY`.
+
+## Code layout
+
+```text
+src/
+  main.rs                 Runtime and process startup
+  app.rs                  Axum route and middleware composition
+  config.rs               Environment and .env configuration
+  errors.rs               Sanitized gateway error responses
+  models.rs               Request validation and API schemas
+  openapi.rs              OpenAPI metadata and bearer scheme
+  handlers/               One HTTP handler per endpoint
+  middleware/auth.rs      Gateway bearer authentication
+  providers/router.rs     Provider selection, upstream calls, and response handling
+```
+
+Keep `main.rs` focused on startup. Route assembly belongs in `app.rs`; handlers should translate HTTP input/output and call application/provider code. Keep request schemas and validation in `models.rs`, shared error mapping in `errors.rs`, and provider-specific behavior out of handlers.
+
+## Security and operational practices
+
+- Keep `.env` and provider keys out of Git. Never log credentials, authorization headers, prompt bodies, or completions.
+- Gateway tokens are SHA-256 hashed at startup and compared using a constant-time digest comparison. Missing gateway configuration fails closed with `503`; invalid credentials return `401` and a bearer challenge.
+- The upstream URLs are fixed in source. Do not accept an arbitrary provider URL from a client request; that would create a server-side request forgery risk.
+- Provider errors are mapped to generic gateway errors. Logs may include the provider name and upstream status, but not the upstream body or request content.
+- The HTTP client uses a 10-second connection timeout and a 90-second request timeout. Buffered upstream responses are capped at 16 MiB. Streaming responses are passed through without buffering.
+- Requests are capped at 1 MiB. Current chat validation limits requests to 100 messages and 32,000 bytes per text message.
+- `MAX_COMPLETION_TOKENS` is applied to both normal and streaming requests. It controls requested output tokens; it is not a request-rate or total-spend limit.
+- When adding provider support, confirm each provider's authentication, request fields, error behavior, streaming format, and limits. Do not assume every OpenAI-compatible endpoint implements every option identically. Document provider-specific limitations.
+- Do not introduce retries for a request after streamed content has reached the client. Any future retry or fallback policy must account for duplicate billing and partial responses.
+
+## Change practices
+
+1. Read this guide and the relevant source modules before editing.
+2. Keep each feature in the module responsible for it. Avoid growing `main.rs` or adding provider logic to HTTP handlers.
+3. Keep configuration explicit and bounded. Give settings safe defaults where appropriate, validate invalid values, and document the behavior.
+4. Preserve the OpenAI-style external contract where practical. If a provider cannot support a field, translate it deliberately or return a clear client error rather than silently changing its meaning.
+5. Keep secrets and user content out of logs and public errors. Keep outbound destinations fixed or explicitly allowlisted.
+6. Update OpenAPI schemas and endpoint docs whenever request, response, authentication, or error behavior changes.
+7. Update this guide for architecture, security, configuration, provider, or operational changes; update the root README and `SETUP.md` for user-facing or setup changes.
+8. Format Rust code with `cargo fmt` and use `cargo check` to verify compilation. Add focused tests for behavior changes when the task and active instructions call for test work.
+
+## Known limitations and future work
+
+- The gateway currently has one shared client key, not per-client keys or revocation.
+- Request rate limits, shared Redis counters, budgets, and usage/cost accounting are not implemented.
+- Provider support is based on OpenAI-compatible endpoints. Native Anthropic Messages API support remains future work.
+- Provider-specific option compatibility is not yet represented as a capability registry.
+- The configured output-token ceiling does not limit input tokens, total request rate, or aggregate spend.
