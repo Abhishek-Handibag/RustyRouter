@@ -5,17 +5,29 @@ use std::time::Duration;
 use crate::{config::Config, errors::ApiError, models::ChatCompletionRequest};
 
 const CHAT_COMPLETIONS_URL: &str = "https://api.openai.com/v1/chat/completions";
+const GEMINI_CHAT_COMPLETIONS_URL: &str =
+    "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
+const ANTHROPIC_CHAT_COMPLETIONS_URL: &str = "https://api.anthropic.com/v1/chat/completions";
 const MAX_UPSTREAM_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone)]
-pub struct OpenAiProvider {
+pub struct ProviderRouter {
     client: Client,
-    api_key: Option<String>,
-    model: String,
+    openai: ProviderConfig,
+    gemini: Option<ProviderConfig>,
+    anthropic: Option<ProviderConfig>,
     max_completion_tokens: u32,
 }
 
-impl OpenAiProvider {
+#[derive(Clone)]
+struct ProviderConfig {
+    name: &'static str,
+    api_key: Option<String>,
+    model: String,
+    endpoint: &'static str,
+}
+
+impl ProviderRouter {
     pub fn new(config: Config) -> Result<Self, reqwest::Error> {
         let client = Client::builder()
             .connect_timeout(Duration::from_secs(10))
@@ -23,14 +35,48 @@ impl OpenAiProvider {
             .build()?;
         Ok(Self {
             client,
-            api_key: config.openai_api_key,
-            model: config.openai_model,
+            openai: ProviderConfig {
+                name: "openai",
+                api_key: config.openai_api_key,
+                model: config.openai_model,
+                endpoint: CHAT_COMPLETIONS_URL,
+            },
+            gemini: config.gemini_model.map(|model| ProviderConfig {
+                name: "gemini",
+                api_key: config.gemini_api_key,
+                model,
+                endpoint: GEMINI_CHAT_COMPLETIONS_URL,
+            }),
+            anthropic: config.anthropic_model.map(|model| ProviderConfig {
+                name: "anthropic",
+                api_key: config.anthropic_api_key,
+                model,
+                endpoint: ANTHROPIC_CHAT_COMPLETIONS_URL,
+            }),
             max_completion_tokens: config.max_completion_tokens,
         })
     }
 
-    pub fn model_name(&self) -> &str {
-        &self.model
+    pub fn available_models(&self) -> Vec<(String, &'static str)> {
+        let mut models = Vec::new();
+        if self.openai.api_key.is_some() {
+            models.push((self.openai.model.clone(), "openai"));
+        }
+        if let Some(provider) = self
+            .gemini
+            .as_ref()
+            .filter(|provider| provider.api_key.is_some())
+        {
+            models.push((format!("gemini/{}", provider.model), "google"));
+        }
+        if let Some(provider) = self
+            .anthropic
+            .as_ref()
+            .filter(|provider| provider.api_key.is_some())
+        {
+            models.push((format!("anthropic/{}", provider.model), "anthropic"));
+        }
+        models
     }
 
     pub async fn chat_completion(
@@ -69,7 +115,35 @@ impl OpenAiProvider {
         request: &ChatCompletionRequest,
     ) -> Result<reqwest::Response, ApiError> {
         let completion_token_limit = request.completion_token_limit(self.max_completion_tokens)?;
-        let api_key = self
+        let (provider, model_alias, provider_prefixed) = match request.model.split_once('/') {
+            Some(("openai", alias)) if !alias.is_empty() => (&self.openai, alias, true),
+            Some(("gemini", alias)) if !alias.is_empty() => (
+                self.gemini
+                    .as_ref()
+                    .ok_or_else(ApiError::provider_not_configured)?,
+                alias,
+                true,
+            ),
+            Some(("anthropic", alias)) if !alias.is_empty() => (
+                self.anthropic
+                    .as_ref()
+                    .ok_or_else(ApiError::provider_not_configured)?,
+                alias,
+                true,
+            ),
+            Some(_) => {
+                return Err(ApiError::invalid_request(
+                    "model must use a configured provider prefix",
+                ));
+            }
+            None => (&self.openai, request.model.as_str(), false),
+        };
+        if provider_prefixed && model_alias != provider.model {
+            return Err(ApiError::invalid_request(
+                "model is not configured for the selected provider",
+            ));
+        }
+        let api_key = provider
             .api_key
             .as_deref()
             .ok_or_else(ApiError::provider_not_configured)?;
@@ -79,7 +153,7 @@ impl OpenAiProvider {
             .as_object_mut()
             .ok_or_else(ApiError::upstream_error)?;
         // The gateway's configured upstream model is used for all inbound model aliases.
-        object.insert("model".to_owned(), Value::String(self.model.clone()));
+        object.insert("model".to_owned(), Value::String(provider.model.clone()));
         // Normalize the legacy alias and apply the gateway default/ceiling upstream.
         object.remove("max_tokens");
         object.insert(
@@ -89,7 +163,7 @@ impl OpenAiProvider {
 
         let response = self
             .client
-            .post(CHAT_COMPLETIONS_URL)
+            .post(provider.endpoint)
             .bearer_auth(api_key)
             .json(&payload)
             .send()
@@ -104,7 +178,11 @@ impl OpenAiProvider {
 
         let status = response.status();
         if !status.is_success() {
-            tracing::warn!(upstream_status = %status, "OpenAI chat completion request failed");
+            tracing::warn!(
+                upstream_provider = provider.name,
+                upstream_status = %status,
+                "Provider chat completion request failed"
+            );
             return Err(if status == StatusCode::TOO_MANY_REQUESTS {
                 ApiError::provider_rate_limited()
             } else {

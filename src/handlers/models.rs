@@ -2,10 +2,10 @@ use axum::{Json, extract::State};
 
 use crate::{
     models::{Model, ModelList},
-    providers::openai::OpenAiProvider,
+    providers::router::ProviderRouter,
 };
 
-/// List the model configured for this gateway.
+/// List models configured for this gateway.
 #[utoipa::path(
     get,
     path = "/v1/models",
@@ -16,14 +16,18 @@ use crate::{
         (status = 503, description = "Gateway authentication is not configured", body = crate::errors::ErrorEnvelope)
     )
 )]
-pub async fn list_models(State(provider): State<OpenAiProvider>) -> Json<ModelList> {
+pub async fn list_models(State(provider): State<ProviderRouter>) -> Json<ModelList> {
     Json(ModelList {
         object: "list",
-        data: vec![Model {
-            id: provider.model_name().to_owned(),
-            object: "model",
-            created: 0,
-            owned_by: "openai",
-        }],
+        data: provider
+            .available_models()
+            .into_iter()
+            .map(|(id, owned_by)| Model {
+                id,
+                object: "model",
+                created: 0,
+                owned_by,
+            })
+            .collect(),
     })
 }

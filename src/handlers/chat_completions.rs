@@ -1,4 +1,4 @@
-use crate::{errors::ApiError, models::ChatCompletionRequest, providers::openai::OpenAiProvider};
+use crate::{errors::ApiError, models::ChatCompletionRequest, providers::router::ProviderRouter};
 use axum::{
     Json,
     body::Body,
@@ -27,7 +27,7 @@ use axum::{
     )
 )]
 pub async fn chat_completions(
-    State(provider): State<OpenAiProvider>,
+    State(provider): State<ProviderRouter>,
     payload: Result<Json<ChatCompletionRequest>, JsonRejection>,
 ) -> Result<Response, ApiError> {
     let Json(request) = payload.map_err(ApiError::from_json_rejection)?;
