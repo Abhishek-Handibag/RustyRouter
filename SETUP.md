@@ -42,6 +42,12 @@ List configured upstream models with the same bearer token:
 curl http://127.0.0.1:8080/v1/models -H "Authorization: Bearer YOUR_GATEWAY_API_KEY"
 ```
 
+Fetch a model by its ID. URL-encode the slash in provider-prefixed IDs:
+
+```text
+curl http://127.0.0.1:8080/v1/models/gemini%2Fgemini-3-flash-preview -H "Authorization: Bearer YOUR_GATEWAY_API_KEY"
+```
+
 The gateway accepts the client's `model` field as an alias and sends requests to the configured `OPENAI_MODEL` upstream. Common Chat Completions options are forwarded. Set `stream` to `true` to receive OpenAI server-sent events as they arrive.
 
 For example, send a chat request with `model` set to any client-facing alias:

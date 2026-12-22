@@ -10,6 +10,7 @@ RustyRouter is an OpenAI-style LLM gateway implemented with Rust, Axum, and Toki
 
 - `GET /health` is public.
 - `GET /v1/models` requires a gateway bearer token and lists configured providers that have both a model and provider key.
+- `GET /v1/models/{model_id}` requires a gateway bearer token and returns one advertised model or a generic `404`. URL-encode `/` in provider-prefixed model IDs.
 - `POST /v1/chat/completions` requires a gateway bearer token. It supports buffered JSON and streamed server-sent event responses.
 - Swagger UI is served at `/swagger-ui`; the generated OpenAPI document is at `/api-doc/openapi.json`. Both are public. The protected operations in Swagger declare bearer authentication.
 - OpenAI is the default route. A client model without a provider prefix is treated as an OpenAI alias and mapped to `OPENAI_MODEL`.

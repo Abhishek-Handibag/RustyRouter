@@ -14,7 +14,8 @@ use crate::{
     paths(
         handlers::health::health,
         handlers::chat_completions::chat_completions,
-        handlers::models::list_models
+        handlers::models::list_models,
+        handlers::models::get_model
     ),
     modifiers(&BearerAuthAddon),
     components(schemas(

@@ -4,4 +4,4 @@ pub mod models;
 
 pub use chat_completions::chat_completions;
 pub use health::health;
-pub use models::list_models;
+pub use models::{get_model, list_models};

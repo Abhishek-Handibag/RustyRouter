@@ -6,6 +6,7 @@ RustyRouter is an OpenAI-style LLM gateway built with Rust, Axum, and Tokio. It 
 
 - `POST /v1/chat/completions` with JSON and streaming responses
 - `GET /v1/models` lists configured upstream models
+- `GET /v1/models/{model_id}` returns one configured model or `404`
 - Bearer token authentication for gateway API routes
 - Configurable completion-token default and maximum
 - Swagger UI and generated OpenAPI document
@@ -54,6 +55,12 @@ List configured models:
 
 ```text
 curl http://127.0.0.1:8080/v1/models -H "Authorization: Bearer YOUR_GATEWAY_API_KEY"
+```
+
+Get one model returned by that list. URL-encode `/` in provider-prefixed IDs:
+
+```text
+curl http://127.0.0.1:8080/v1/models/gemini%2Fgemini-3-flash-preview -H "Authorization: Bearer YOUR_GATEWAY_API_KEY"
 ```
 
 Create a completion:

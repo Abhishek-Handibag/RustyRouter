@@ -57,6 +57,14 @@ impl ApiError {
         }
     }
 
+    pub fn model_not_found() -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
+            message: "The requested model is not available through this gateway".into(),
+            error_type: "invalid_request_error",
+        }
+    }
+
     pub fn provider_rate_limited() -> Self {
         Self {
             status: StatusCode::SERVICE_UNAVAILABLE,
