@@ -15,8 +15,9 @@ RustyRouter is an OpenAI-style LLM gateway implemented with Rust, Axum, and Toki
 - Swagger UI is served at `/swagger-ui`; the generated OpenAPI document is at `/api-doc/openapi.json`. Both are public. The protected operations in Swagger declare bearer authentication.
 - OpenAI is the default route. A client model without a provider prefix is treated as an OpenAI alias and mapped to `OPENAI_MODEL`.
 - Explicit provider model IDs are selected by prefix and must match the configured model exactly: `gemini/<GEMINI_MODEL>` and `anthropic/<ANTHROPIC_MODEL>`. `openai/<OPENAI_MODEL>` is also accepted.
-- Gemini and Anthropic currently use their OpenAI-compatible chat-completions endpoints. The Anthropic compatibility layer is intended mainly for evaluation; production Claude support should use Anthropic's native Messages API.
-- Other request options are passed through. The gateway normalizes `max_tokens` to `max_completion_tokens` and applies a configured default and ceiling.
+- Gemini uses Google's OpenAI-compatible chat-completions endpoint. Anthropic uses its native Messages API; the provider module translates text requests and responses, including SSE events, to the gateway's OpenAI-style contract.
+- The Anthropic adapter supports text-only user/assistant conversations, leading system/developer prompts, output-token limits, stop sequences, and selected Anthropic options (`metadata`, `thinking`, `output_config`). Unsupported OpenAI request options, tool messages, or system/developer messages after conversation content return `400`. `temperature` and `top_p` are accepted only when omitted or set to the adapter's Anthropic defaults.
+- OpenAI-compatible provider options are forwarded. The gateway normalizes `max_tokens` to its provider-specific output-token field and applies a configured default and ceiling.
 
 ## Configuration
 
@@ -28,7 +29,7 @@ Configuration is loaded from environment variables, with `.env` loaded for local
 | `OPENAI_API_KEY` | Enables the default OpenAI route. |
 | `OPENAI_MODEL` | OpenAI upstream model; defaults to `gpt-6-luna`. |
 | `GEMINI_API_KEY`, `GEMINI_MODEL` | Both must be set to expose a Gemini route. |
-| `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | Both must be set to expose an Anthropic compatibility route. |
+| `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | Both must be set to expose the native Anthropic Messages route. |
 | `MAX_COMPLETION_TOKENS` | Default and maximum output limit, from 1 through 128,000; defaults to 4,096. Invalid values log a warning and use the default. |
 | `RUST_LOG` | Tracing filter; defaults to `info`. |
 
@@ -46,7 +47,8 @@ src/
   openapi.rs              OpenAPI metadata and bearer scheme
   handlers/               One HTTP handler per endpoint
   middleware/auth.rs      Gateway bearer authentication
-  providers/router.rs     Provider selection, upstream calls, and response handling
+  providers/router.rs     Provider selection and OpenAI-compatible upstream calls
+  providers/anthropic.rs  Native Anthropic Messages request/response and SSE translation
 ```
 
 Keep `main.rs` focused on startup. Route assembly belongs in `app.rs`; handlers should translate HTTP input/output and call application/provider code. Keep request schemas and validation in `models.rs`, shared error mapping in `errors.rs`, and provider-specific behavior out of handlers.
@@ -57,10 +59,12 @@ Keep `main.rs` focused on startup. Route assembly belongs in `app.rs`; handlers 
 - Gateway tokens are SHA-256 hashed at startup and compared using a constant-time digest comparison. Missing gateway configuration fails closed with `503`; invalid credentials return `401` and a bearer challenge.
 - The upstream URLs are fixed in source. Do not accept an arbitrary provider URL from a client request; that would create a server-side request forgery risk.
 - Provider errors are mapped to generic gateway errors. Logs may include the provider name and upstream status, but not the upstream body or request content.
+- Anthropic `metadata.user_id` must be an opaque, non-identifying value; do not send names, email addresses, phone numbers, or other personal information in this field.
 - The HTTP client uses a 10-second connection timeout and a 90-second request timeout. Buffered upstream responses are capped at 16 MiB. Streaming responses are passed through without buffering.
 - Requests are capped at 1 MiB. Current chat validation limits requests to 100 messages and 32,000 bytes per text message.
 - `MAX_COMPLETION_TOKENS` is applied to both normal and streaming requests. It controls requested output tokens; it is not a request-rate or total-spend limit.
 - When adding provider support, confirm each provider's authentication, request fields, error behavior, streaming format, and limits. Do not assume every OpenAI-compatible endpoint implements every option identically. Document provider-specific limitations.
+- The Anthropic adapter uses a fixed `anthropic-version` header and a fixed API endpoint. It exposes text-only content through the gateway's current string-content schema, ignores non-text response blocks, and does not implement tool calls or stream usage reporting.
 - Do not introduce retries for a request after streamed content has reached the client. Any future retry or fallback policy must account for duplicate billing and partial responses.
 
 ## Change practices
@@ -78,6 +82,6 @@ Keep `main.rs` focused on startup. Route assembly belongs in `app.rs`; handlers 
 
 - The gateway currently has one shared client key, not per-client keys or revocation.
 - Request rate limits, shared Redis counters, budgets, and usage/cost accounting are not implemented.
-- Provider support is based on OpenAI-compatible endpoints. Native Anthropic Messages API support remains future work.
+- The Anthropic adapter supports text content and selected options; image content, tool calls, and full parity with Anthropic Messages are not implemented.
 - Provider-specific option compatibility is not yet represented as a capability registry.
 - The configured output-token ceiling does not limit input tokens, total request rate, or aggregate spend.

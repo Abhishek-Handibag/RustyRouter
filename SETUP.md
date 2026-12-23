@@ -20,7 +20,7 @@ Copy `.env.example` to `.env` and set `OPENAI_API_KEY` to your OpenAI API key an
 
 `MAX_COMPLETION_TOKENS` defaults to `4096` and sets both the gateway default and maximum accepted output-token request. Set it from `1` to `128000`. Requests omitting both `max_completion_tokens` and the legacy `max_tokens` receive this default; requests exceeding it are rejected with `400`.
 
-Gemini and Anthropic routes are optional. Set both the provider API key and model (`GEMINI_API_KEY` with `GEMINI_MODEL`, or `ANTHROPIC_API_KEY` with `ANTHROPIC_MODEL`) to expose that provider through `/v1/models`. Clients select a configured route with a prefixed model ID such as `gemini/<model>` or `anthropic/<model>`. The Anthropic route currently uses Anthropic's OpenAI compatibility layer, which Anthropic describes as intended for evaluation rather than most production use cases.
+Gemini and Anthropic routes are optional. Set both the provider API key and model (`GEMINI_API_KEY` with `GEMINI_MODEL`, or `ANTHROPIC_API_KEY` with `ANTHROPIC_MODEL`) to expose that provider through `/v1/models`. Clients select a configured route with a prefixed model ID such as `gemini/<model>` or `anthropic/<model>`. Gemini uses Google's OpenAI-compatible endpoint. Anthropic uses the native Messages API and the gateway translates text responses and streaming events to the OpenAI-style response format. Anthropic text conversations, output-token limits, stop sequences, and selected Anthropic options are supported. Tool calls and unsupported OpenAI options return `400`; `temperature` and `top_p` are accepted only when omitted or set to the adapter's Anthropic defaults.
 
 From the repository root, start the server:
 
@@ -48,7 +48,7 @@ Fetch a model by its ID. URL-encode the slash in provider-prefixed IDs:
 curl http://127.0.0.1:8080/v1/models/gemini%2Fgemini-3-flash-preview -H "Authorization: Bearer YOUR_GATEWAY_API_KEY"
 ```
 
-The gateway accepts the client's `model` field as an alias and sends requests to the configured `OPENAI_MODEL` upstream. Common Chat Completions options are forwarded. Set `stream` to `true` to receive OpenAI server-sent events as they arrive.
+The default OpenAI route accepts the client's `model` field as an alias and sends requests to the configured `OPENAI_MODEL` upstream. Provider-prefixed model IDs select Gemini or Anthropic. Set `stream` to `true` to receive OpenAI-style server-sent events as they arrive.
 
 For example, send a chat request with `model` set to any client-facing alias:
 
