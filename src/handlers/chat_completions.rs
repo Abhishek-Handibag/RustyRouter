@@ -7,7 +7,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
-/// Validate and forward a chat-completions request to the configured OpenAI model.
+/// Validate and forward a chat-completions request to its configured provider.
 #[utoipa::path(
     post,
     path = "/v1/chat/completions",
@@ -35,9 +35,7 @@ pub async fn chat_completions(
 
     if request.stream_requested() {
         let upstream = provider.chat_completion_stream(&request).await?;
-        let status = upstream.status();
-        let mut response = Response::new(Body::from_stream(upstream.bytes_stream()));
-        *response.status_mut() = status;
+        let mut response = Response::new(Body::from_stream(upstream));
         response.headers_mut().insert(
             CONTENT_TYPE,
             HeaderValue::from_static("text/event-stream; charset=utf-8"),

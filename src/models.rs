@@ -20,7 +20,7 @@ pub struct ChatCompletionRequest {
     /// Maximum tokens to generate. Requests above the configured gateway limit are rejected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_completion_tokens: Option<u32>,
-    /// Other OpenAI Chat Completions options are passed through to the provider.
+    /// Provider-specific options accepted only when supported by the selected provider.
     #[serde(flatten)]
     #[schema(value_type = Object)]
     pub options: HashMap<String, Value>,
