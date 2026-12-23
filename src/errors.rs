@@ -36,7 +36,7 @@ impl ApiError {
     pub fn provider_not_configured() -> Self {
         Self {
             status: StatusCode::SERVICE_UNAVAILABLE,
-            message: "OpenAI provider is not configured".into(),
+            message: "The selected provider is not configured".into(),
             error_type: "service_unavailable_error",
         }
     }
