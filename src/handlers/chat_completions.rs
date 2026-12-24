@@ -1,5 +1,7 @@
-use crate::observability::new_request_id;
-use crate::{errors::ApiError, models::ChatCompletionRequest, providers::router::ProviderRouter};
+use crate::{
+    errors::ApiError, models::ChatCompletionRequest, observability::new_request_id,
+    providers::router::ProviderRouter,
+};
 use axum::{
     Json,
     body::Body,
@@ -15,8 +17,10 @@ use axum::{
     security(("gateway_bearer" = [])),
     request_body = ChatCompletionRequest,
     responses(
-        (status = 200, description = "JSON completion or server-sent event stream", content(
-            (Value = "application/json"),
+        (status = 200, description = "JSON completion or server-sent event stream", headers(
+            ("x-request-id" = String, description = "Gateway-generated request ID for correlating usage logs")
+        ), content(
+            (crate::models::ChatCompletionResponse = "application/json"),
             (String = "text/event-stream")
         )),
         (status = 400, description = "Invalid request", body = crate::errors::ErrorEnvelope),

@@ -85,8 +85,8 @@ impl AnthropicProvider {
                     "message_start" => {
                         let message = data.get("message").unwrap_or(&Value::Null);
                         prompt_tokens = message
-                            .pointer("/usage/input_tokens")
-                            .and_then(Value::as_u64)
+                            .get("usage")
+                            .and_then(anthropic_total_input_tokens)
                             .unwrap_or(0);
                         let provider_id = message.get("id").and_then(Value::as_str).unwrap_or("unknown");
                         let id = format!("chatcmpl-{provider_id}");
@@ -303,17 +303,17 @@ fn to_openai_completion(response: Value, configured_model: &str) -> Result<Value
         .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
         .filter_map(|block| block.get("text").and_then(Value::as_str))
         .collect::<String>();
-    let usage = response.get("usage").unwrap_or(&Value::Null);
-    let prompt_tokens = usage
-        .get("input_tokens")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let completion_tokens = usage
-        .get("output_tokens")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
+    let usage = response.get("usage").and_then(|usage| {
+        let prompt_tokens = anthropic_total_input_tokens(usage)?;
+        let completion_tokens = usage.get("output_tokens").and_then(Value::as_u64)?;
+        Some(json!({
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": prompt_tokens.saturating_add(completion_tokens)
+        }))
+    });
 
-    Ok(json!({
+    let mut completion = json!({
         "id": response.get("id").and_then(Value::as_str).unwrap_or("chatcmpl-anthropic"),
         "object": "chat.completion",
         "created": 0,
@@ -323,12 +323,29 @@ fn to_openai_completion(response: Value, configured_model: &str) -> Result<Value
             "message": {"role": "assistant", "content": text},
             "finish_reason": map_stop_reason(response.get("stop_reason").and_then(Value::as_str))
         }],
-        "usage": {
-            "prompt_tokens": prompt_tokens,
-            "completion_tokens": completion_tokens,
-            "total_tokens": prompt_tokens.saturating_add(completion_tokens)
-        }
-    }))
+    });
+    if let Some(usage) = usage {
+        completion["usage"] = usage;
+    }
+    Ok(completion)
+}
+
+fn anthropic_total_input_tokens(usage: &Value) -> Option<u64> {
+    let input_tokens = usage.get("input_tokens").and_then(Value::as_u64)?;
+    let cache_creation_tokens = usage
+        .get("cache_creation_input_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let cache_read_tokens = usage
+        .get("cache_read_input_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+
+    Some(
+        input_tokens
+            .saturating_add(cache_creation_tokens)
+            .saturating_add(cache_read_tokens),
+    )
 }
 
 fn map_stop_reason(reason: Option<&str>) -> &'static str {
