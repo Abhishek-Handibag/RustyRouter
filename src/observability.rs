@@ -1,0 +1,204 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use async_stream::try_stream;
+use bytes::Bytes;
+use futures_util::StreamExt;
+use serde_json::Value;
+
+use crate::{
+    models::CompletionUsage,
+    providers::ProviderStream,
+};
+
+static REQUEST_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+const MAX_BUFFERED_SSE_FRAME_BYTES: usize = 1024 * 1024;
+
+pub fn new_request_id() -> String {
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_micros();
+    let sequence = REQUEST_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    format!("rr-{timestamp:x}-{sequence:x}")
+}
+
+pub fn normalize_completion_usage(response: &mut Value) -> Option<CompletionUsage> {
+    let usage = response.get_mut("usage")?;
+    let counts = completion_usage_from_value(usage)?;
+    let usage_object = usage.as_object_mut()?;
+    usage_object.insert("prompt_tokens".to_owned(), Value::from(counts.prompt_tokens));
+    usage_object.insert(
+        "completion_tokens".to_owned(),
+        Value::from(counts.completion_tokens),
+    );
+    usage_object.insert("total_tokens".to_owned(), Value::from(counts.total_tokens));
+    Some(counts)
+}
+
+pub fn log_completion_usage(
+    request_id: &str,
+    provider: &str,
+    model: &str,
+    usage: Option<CompletionUsage>,
+    stream_completed: bool,
+) {
+    let counts = usage.unwrap_or(CompletionUsage {
+        prompt_tokens: 0,
+        completion_tokens: 0,
+        total_tokens: 0,
+    });
+    tracing::info!(
+        request_id,
+        provider,
+        model,
+        usage_available = usage.is_some(),
+        stream_completed,
+        prompt_tokens = counts.prompt_tokens,
+        completion_tokens = counts.completion_tokens,
+        total_tokens = counts.total_tokens,
+        "LLM completion usage"
+    );
+}
+
+pub fn meter_stream(
+    stream: ProviderStream,
+    request_id: String,
+    provider: &'static str,
+    model: String,
+    expose_usage: bool,
+) -> ProviderStream {
+    let metered = try_stream! {
+        let mut upstream = stream;
+        let mut pending = Vec::new();
+        let mut usage = None;
+        let mut logged = false;
+
+        while let Some(item) = upstream.next().await {
+            let chunk = match item {
+                Ok(chunk) => chunk,
+                Err(error) => {
+                    log_completion_usage(&request_id, provider, &model, usage, false);
+                    Err(error)?
+                }
+            };
+            pending.extend_from_slice(&chunk);
+
+            while let Some(frame_length) = find_sse_frame(&pending) {
+                let frame = pending.drain(..frame_length).collect::<Vec<_>>();
+                let metadata = inspect_sse_frame(&frame);
+                if let Some(frame_usage) = metadata.usage {
+                    usage = Some(frame_usage);
+                }
+                if metadata.done && !logged {
+                    log_completion_usage(&request_id, provider, &model, usage, true);
+                    logged = true;
+                }
+
+                if expose_usage || !metadata.usage_only {
+                    yield Bytes::copy_from_slice(&frame);
+                }
+            }
+
+            if pending.len() > MAX_BUFFERED_SSE_FRAME_BYTES {
+                yield Bytes::from(std::mem::take(&mut pending));
+            }
+        }
+
+        if !pending.is_empty() {
+            let metadata = inspect_sse_frame(&pending);
+            if let Some(frame_usage) = metadata.usage {
+                usage = Some(frame_usage);
+            }
+            if metadata.done && !logged {
+                log_completion_usage(&request_id, provider, &model, usage, true);
+                logged = true;
+            }
+            if expose_usage || !metadata.usage_only {
+                yield Bytes::from(pending);
+            }
+        }
+
+        if !logged {
+            log_completion_usage(&request_id, provider, &model, usage, false);
+        }
+    };
+    Box::pin(metered)
+}
+
+fn completion_usage_from_value(value: &Value) -> Option<CompletionUsage> {
+    let prompt_tokens = value
+        .get("prompt_tokens")
+        .or_else(|| value.get("input_tokens"))
+        .and_then(Value::as_u64)?;
+    let completion_tokens = value
+        .get("completion_tokens")
+        .or_else(|| value.get("output_tokens"))
+        .and_then(Value::as_u64)?;
+    let total_tokens = value
+        .get("total_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or_else(|| prompt_tokens.saturating_add(completion_tokens));
+
+    Some(CompletionUsage {
+        prompt_tokens,
+        completion_tokens,
+        total_tokens,
+    })
+}
+
+struct SseFrameMetadata {
+    usage: Option<CompletionUsage>,
+    usage_only: bool,
+    done: bool,
+}
+
+fn inspect_sse_frame(frame: &[u8]) -> SseFrameMetadata {
+    let mut data_lines = Vec::new();
+    if let Ok(frame_text) = std::str::from_utf8(frame) {
+        for line in frame_text.lines() {
+            if let Some(data) = line.strip_prefix("data:") {
+                data_lines.push(data.trim_start());
+            }
+        }
+    }
+    let data = data_lines.join("\n");
+    if data.trim() == "[DONE]" {
+        return SseFrameMetadata {
+            usage: None,
+            usage_only: false,
+            done: true,
+        };
+    }
+
+    let parsed = serde_json::from_str::<Value>(&data).ok();
+    let usage = parsed
+        .as_ref()
+        .and_then(|value| value.get("usage"))
+        .and_then(completion_usage_from_value);
+    let usage_only = parsed.as_ref().is_some_and(|value| {
+        value
+            .get("choices")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+            && value.get("usage").is_some_and(Value::is_object)
+    });
+
+    SseFrameMetadata {
+        usage,
+        usage_only,
+        done: false,
+    }
+}
+
+fn find_sse_frame(buffer: &[u8]) -> Option<usize> {
+    for index in 0..buffer.len() {
+        if buffer[index..].starts_with(b"\n\n") {
+            return Some(index + 2);
+        }
+        if buffer[index..].starts_with(b"\r\n\r\n") {
+            return Some(index + 4);
+        }
+    }
+    None
+}

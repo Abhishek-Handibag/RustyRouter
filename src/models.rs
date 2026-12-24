@@ -17,6 +17,9 @@ pub struct ChatCompletionRequest {
     /// Return the completion as server-sent events when true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream: Option<bool>,
+    /// Include provider token usage in the final stream chunk when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_options: Option<ChatCompletionStreamOptions>,
     /// Maximum tokens to generate. Requests above the configured gateway limit are rejected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_completion_tokens: Option<u32>,
@@ -41,6 +44,13 @@ impl ChatCompletionRequest {
         if self.messages.len() > MAX_MESSAGES {
             return Err(crate::errors::ApiError::invalid_request(
                 "messages may contain at most 100 entries",
+            ));
+        }
+        if self.stream_options.as_ref().is_some_and(|options| {
+            options.include_usage.unwrap_or(false) && !self.stream_requested()
+        }) {
+            return Err(crate::errors::ApiError::invalid_request(
+                "stream_options.include_usage requires stream to be true",
             ));
         }
         for (index, message) in self.messages.iter().enumerate() {
@@ -101,6 +111,23 @@ impl ChatCompletionRequest {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChatCompletionStreamOptions {
+    /// Include an additional final chunk containing request token usage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_usage: Option<bool>,
+}
+
+impl ChatCompletionRequest {
+    pub fn include_stream_usage(&self) -> bool {
+        self.stream_options
+            .as_ref()
+            .and_then(|options| options.include_usage)
+            .unwrap_or(false)
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
     System,
@@ -123,6 +150,15 @@ pub struct ChatCompletionResponse {
     pub created: u64,
     pub model: String,
     pub choices: Vec<ChatCompletionChoice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<CompletionUsage>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+pub struct CompletionUsage {
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub total_tokens: u64,
 }
 
 #[derive(Serialize, ToSchema)]
