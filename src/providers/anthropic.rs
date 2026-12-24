@@ -76,12 +76,18 @@ impl AnthropicProvider {
         let model = self.model.clone();
         let stream = try_stream! {
             let mut completion_id = None;
+            let mut prompt_tokens = 0_u64;
+            let mut completion_tokens = 0_u64;
             while let Some(event) = events.next().await {
                 let event = event.map_err(io::Error::other)?;
                 let data: Value = serde_json::from_str(&event.data).map_err(io::Error::other)?;
                 match event.event.as_str() {
                     "message_start" => {
                         let message = data.get("message").unwrap_or(&Value::Null);
+                        prompt_tokens = message
+                            .pointer("/usage/input_tokens")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
                         let provider_id = message.get("id").and_then(Value::as_str).unwrap_or("unknown");
                         let id = format!("chatcmpl-{provider_id}");
                         completion_id = Some(id.clone());
@@ -109,6 +115,10 @@ impl AnthropicProvider {
                         }
                     }
                     "message_delta" => {
+                        completion_tokens = data
+                            .pointer("/usage/output_tokens")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(completion_tokens);
                         let finish_reason = map_stop_reason(data.pointer("/delta/stop_reason").and_then(Value::as_str));
                         let chunk = json!({
                             "id": completion_id.as_deref().unwrap_or("chatcmpl-unknown"),
@@ -118,6 +128,19 @@ impl AnthropicProvider {
                             "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}]
                         });
                         yield encode_sse(&chunk)?;
+                        let usage_chunk = json!({
+                            "id": completion_id.as_deref().unwrap_or("chatcmpl-unknown"),
+                            "object": "chat.completion.chunk",
+                            "created": 0,
+                            "model": model,
+                            "choices": [],
+                            "usage": {
+                                "prompt_tokens": prompt_tokens,
+                                "completion_tokens": completion_tokens,
+                                "total_tokens": prompt_tokens.saturating_add(completion_tokens)
+                            }
+                        });
+                        yield encode_sse(&usage_chunk)?;
                     }
                     "error" => Err(io::Error::other("Anthropic stream returned an error"))?,
                     "message_stop" => yield Bytes::from_static(b"data: [DONE]\n\n"),

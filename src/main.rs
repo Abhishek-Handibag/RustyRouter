@@ -4,8 +4,8 @@ mod errors;
 mod handlers;
 mod middleware;
 mod models;
-mod openapi;
 mod observability;
+mod openapi;
 mod providers;
 
 use middleware::auth::GatewayAuth;

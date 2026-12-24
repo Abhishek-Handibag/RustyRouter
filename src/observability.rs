@@ -6,10 +6,7 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use serde_json::Value;
 
-use crate::{
-    models::CompletionUsage,
-    providers::ProviderStream,
-};
+use crate::{models::CompletionUsage, providers::ProviderStream};
 
 static REQUEST_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 const MAX_BUFFERED_SSE_FRAME_BYTES: usize = 1024 * 1024;
@@ -27,7 +24,10 @@ pub fn normalize_completion_usage(response: &mut Value) -> Option<CompletionUsag
     let usage = response.get_mut("usage")?;
     let counts = completion_usage_from_value(usage)?;
     let usage_object = usage.as_object_mut()?;
-    usage_object.insert("prompt_tokens".to_owned(), Value::from(counts.prompt_tokens));
+    usage_object.insert(
+        "prompt_tokens".to_owned(),
+        Value::from(counts.prompt_tokens),
+    );
     usage_object.insert(
         "completion_tokens".to_owned(),
         Value::from(counts.completion_tokens),

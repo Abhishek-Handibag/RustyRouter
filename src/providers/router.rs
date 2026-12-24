@@ -7,6 +7,7 @@ use crate::{
     config::Config,
     errors::ApiError,
     models::ChatCompletionRequest,
+    observability::{log_completion_usage, meter_stream, normalize_completion_usage},
     providers::{ProviderStream, anthropic::AnthropicProvider},
 };
 
@@ -96,10 +97,11 @@ impl ProviderRouter {
     pub async fn chat_completion(
         &self,
         request: &ChatCompletionRequest,
+        request_id: &str,
     ) -> Result<Value, ApiError> {
-        match self.select_provider(&request.model)? {
+        let (provider_name, model, mut response) = match self.select_provider(&request.model)? {
             SelectedProvider::Compatible(provider) => {
-                let mut response = self.send_compatible(request, provider).await?;
+                let mut response = self.send_compatible(request, provider, false).await?;
                 if response
                     .content_length()
                     .is_some_and(|length| length > MAX_UPSTREAM_RESPONSE_BYTES as u64)
@@ -115,24 +117,49 @@ impl ProviderRouter {
                     body.extend_from_slice(&chunk);
                 }
 
-                serde_json::from_slice(&body).map_err(|_| ApiError::upstream_error())
+                let response =
+                    serde_json::from_slice(&body).map_err(|_| ApiError::upstream_error())?;
+                (provider.name, provider.model.as_str(), response)
             }
-            SelectedProvider::Anthropic(provider) => provider.chat_completion(request).await,
-        }
+            SelectedProvider::Anthropic(provider) => (
+                "anthropic",
+                provider.model_name(),
+                provider.chat_completion(request).await?,
+            ),
+        };
+        let usage = normalize_completion_usage(&mut response);
+        log_completion_usage(request_id, provider_name, model, usage, true);
+        Ok(response)
     }
 
     pub async fn chat_completion_stream(
         &self,
         request: &ChatCompletionRequest,
+        request_id: String,
     ) -> Result<ProviderStream, ApiError> {
-        match self.select_provider(&request.model)? {
+        let (stream, provider_name, model) = match self.select_provider(&request.model)? {
             SelectedProvider::Compatible(provider) => {
-                let response = self.send_compatible(request, provider).await?;
+                let response = self.send_compatible(request, provider, true).await?;
                 let stream = response.bytes_stream().map_err(io::Error::other);
-                Ok(Box::pin(stream))
+                (
+                    Box::pin(stream) as ProviderStream,
+                    provider.name,
+                    provider.model.clone(),
+                )
             }
-            SelectedProvider::Anthropic(provider) => provider.chat_completion_stream(request).await,
-        }
+            SelectedProvider::Anthropic(provider) => (
+                provider.chat_completion_stream(request).await?,
+                "anthropic",
+                provider.model_name().to_owned(),
+            ),
+        };
+        Ok(meter_stream(
+            stream,
+            request_id,
+            provider_name,
+            model,
+            request.include_stream_usage(),
+        ))
     }
 
     fn select_provider(&self, requested_model: &str) -> Result<SelectedProvider<'_>, ApiError> {
@@ -180,6 +207,7 @@ impl ProviderRouter {
         &self,
         request: &ChatCompletionRequest,
         provider: &ProviderConfig,
+        streaming: bool,
     ) -> Result<reqwest::Response, ApiError> {
         let completion_token_limit = request.completion_token_limit(self.max_completion_tokens)?;
         let api_key = provider
@@ -197,6 +225,15 @@ impl ProviderRouter {
             "max_completion_tokens".to_owned(),
             Value::from(completion_token_limit),
         );
+        if streaming {
+            let mut stream_options = object
+                .get("stream_options")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            stream_options.insert("include_usage".to_owned(), Value::Bool(true));
+            object.insert("stream_options".to_owned(), Value::Object(stream_options));
+        }
 
         let response = self
             .client

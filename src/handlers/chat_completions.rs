@@ -1,3 +1,4 @@
+use crate::observability::new_request_id;
 use crate::{errors::ApiError, models::ChatCompletionRequest, providers::router::ProviderRouter};
 use axum::{
     Json,
@@ -32,9 +33,12 @@ pub async fn chat_completions(
 ) -> Result<Response, ApiError> {
     let Json(request) = payload.map_err(ApiError::from_json_rejection)?;
     request.validate()?;
+    let request_id = new_request_id();
 
     if request.stream_requested() {
-        let upstream = provider.chat_completion_stream(&request).await?;
+        let upstream = provider
+            .chat_completion_stream(&request, request_id.clone())
+            .await?;
         let mut response = Response::new(Body::from_stream(upstream));
         response.headers_mut().insert(
             CONTENT_TYPE,
@@ -48,8 +52,18 @@ pub async fn chat_completions(
             HeaderName::from_static("x-accel-buffering"),
             HeaderValue::from_static("no"),
         );
+        response.headers_mut().insert(
+            HeaderName::from_static("x-request-id"),
+            HeaderValue::from_str(&request_id).map_err(|_| ApiError::upstream_error())?,
+        );
         return Ok(response);
     }
 
-    Ok(Json(provider.chat_completion(&request).await?).into_response())
+    let completion = provider.chat_completion(&request, &request_id).await?;
+    let mut response = Json(completion).into_response();
+    response.headers_mut().insert(
+        HeaderName::from_static("x-request-id"),
+        HeaderValue::from_str(&request_id).map_err(|_| ApiError::upstream_error())?,
+    );
+    Ok(response)
 }

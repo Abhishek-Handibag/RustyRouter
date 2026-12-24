@@ -5,7 +5,8 @@ use crate::{
     errors::{ErrorBody, ErrorEnvelope},
     handlers,
     models::{
-        ChatCompletionChoice, ChatCompletionRequest, ChatCompletionResponse, ChatMessage, Role,
+        ChatCompletionChoice, ChatCompletionRequest, ChatCompletionResponse,
+        ChatCompletionStreamOptions, ChatMessage, CompletionUsage, Role,
     },
 };
 
@@ -20,10 +21,12 @@ use crate::{
     modifiers(&BearerAuthAddon),
     components(schemas(
         ChatCompletionRequest,
+        ChatCompletionStreamOptions,
         ChatMessage,
         Role,
         ChatCompletionResponse,
         ChatCompletionChoice,
+        CompletionUsage,
         ErrorEnvelope,
         ErrorBody,
         crate::models::ModelList,
