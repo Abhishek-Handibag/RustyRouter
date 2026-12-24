@@ -4,6 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use async_stream::try_stream;
 use bytes::Bytes;
 use futures_util::StreamExt;
+use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::Value;
 
 use crate::{models::CompletionUsage, providers::ProviderStream};
@@ -12,6 +13,15 @@ static REQUEST_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 const MAX_BUFFERED_SSE_FRAME_BYTES: usize = 1024 * 1024;
 
 pub fn new_request_id() -> String {
+    let mut random_bytes = [0_u8; 16];
+    if SystemRandom::new().fill(&mut random_bytes).is_ok() {
+        let encoded = random_bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        return format!("rr-{encoded}");
+    }
+
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -90,13 +100,23 @@ pub fn meter_stream(
                 if let Some(frame_usage) = metadata.usage {
                     usage = Some(frame_usage);
                 }
+                if metadata.usage_only && !logged {
+                    log_completion_usage(&request_id, provider, &model, usage, true);
+                    logged = true;
+                }
                 if metadata.done && !logged {
                     log_completion_usage(&request_id, provider, &model, usage, true);
                     logged = true;
                 }
 
-                if expose_usage || !metadata.usage_only {
-                    yield Bytes::copy_from_slice(&frame);
+                if expose_usage {
+                    yield Bytes::from(frame);
+                } else if !metadata.usage_only {
+                    if metadata.has_usage {
+                        yield Bytes::from(strip_usage_field(&frame).unwrap_or(frame));
+                    } else {
+                        yield Bytes::from(frame);
+                    }
                 }
             }
 
@@ -110,12 +130,22 @@ pub fn meter_stream(
             if let Some(frame_usage) = metadata.usage {
                 usage = Some(frame_usage);
             }
+            if metadata.usage_only && !logged {
+                log_completion_usage(&request_id, provider, &model, usage, true);
+                logged = true;
+            }
             if metadata.done && !logged {
                 log_completion_usage(&request_id, provider, &model, usage, true);
                 logged = true;
             }
-            if expose_usage || !metadata.usage_only {
+            if expose_usage {
                 yield Bytes::from(pending);
+            } else if !metadata.usage_only {
+                if metadata.has_usage {
+                    yield Bytes::from(strip_usage_field(&pending).unwrap_or(pending));
+                } else {
+                    yield Bytes::from(pending);
+                }
             }
         }
 
@@ -150,6 +180,7 @@ fn completion_usage_from_value(value: &Value) -> Option<CompletionUsage> {
 struct SseFrameMetadata {
     usage: Option<CompletionUsage>,
     usage_only: bool,
+    has_usage: bool,
     done: bool,
 }
 
@@ -167,6 +198,7 @@ fn inspect_sse_frame(frame: &[u8]) -> SseFrameMetadata {
         return SseFrameMetadata {
             usage: None,
             usage_only: false,
+            has_usage: false,
             done: true,
         };
     }
@@ -176,6 +208,10 @@ fn inspect_sse_frame(frame: &[u8]) -> SseFrameMetadata {
         .as_ref()
         .and_then(|value| value.get("usage"))
         .and_then(completion_usage_from_value);
+    let has_usage = parsed
+        .as_ref()
+        .and_then(Value::as_object)
+        .is_some_and(|object| object.contains_key("usage"));
     let usage_only = parsed.as_ref().is_some_and(|value| {
         value
             .get("choices")
@@ -187,8 +223,34 @@ fn inspect_sse_frame(frame: &[u8]) -> SseFrameMetadata {
     SseFrameMetadata {
         usage,
         usage_only,
+        has_usage,
         done: false,
     }
+}
+
+fn strip_usage_field(frame: &[u8]) -> Option<Vec<u8>> {
+    let frame_text = std::str::from_utf8(frame).ok()?;
+    let data = frame_text
+        .lines()
+        .filter_map(|line| line.strip_prefix("data:"))
+        .map(str::trim_start)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut value = serde_json::from_str::<Value>(&data).ok()?;
+    let object = value.as_object_mut()?;
+    if object.remove("usage").is_none() {
+        return None;
+    }
+    let serialized = serde_json::to_string(&value).ok()?;
+    let mut output = Vec::new();
+    for line in frame_text.lines() {
+        if !line.starts_with("data:") {
+            output.extend_from_slice(line.as_bytes());
+            output.push(b'\n');
+        }
+    }
+    output.extend_from_slice(format!("data: {serialized}\n\n").as_bytes());
+    Some(output)
 }
 
 fn find_sse_frame(buffer: &[u8]) -> Option<usize> {
