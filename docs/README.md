@@ -12,6 +12,8 @@ RustyRouter is an OpenAI-style LLM gateway implemented with Rust, Axum, and Toki
 - `GET /v1/models` requires a gateway bearer token and lists configured providers that have both a model and provider key.
 - `GET /v1/models/{model_id}` requires a gateway bearer token and returns one advertised model or a generic `404`. URL-encode `/` in provider-prefixed model IDs.
 - `POST /v1/chat/completions` requires a gateway bearer token. It supports buffered JSON and streamed server-sent event responses.
+- Successful chat responses include an `x-request-id` header. Usage is normalized to `prompt_tokens`, `completion_tokens`, and `total_tokens`; records are written to `info` tracing logs with request ID, provider, and configured model, without prompt or completion content.
+- For streamed requests, set `stream_options.include_usage` to `true` to receive the final usage chunk. The gateway requests usage from compatible providers for metering and removes usage fields from the client stream unless this option is enabled.
 - Swagger UI is served at `/swagger-ui`; the generated OpenAPI document is at `/api-doc/openapi.json`. Both are public. The protected operations in Swagger declare bearer authentication.
 - OpenAI is the default route. A client model without a provider prefix is treated as an OpenAI alias and mapped to `OPENAI_MODEL`.
 - Explicit provider model IDs are selected by prefix and must match the configured model exactly: `gemini/<GEMINI_MODEL>` and `anthropic/<ANTHROPIC_MODEL>`. `openai/<OPENAI_MODEL>` is also accepted.
@@ -44,6 +46,7 @@ src/
   config.rs               Environment and .env configuration
   errors.rs               Sanitized gateway error responses
   models.rs               Request validation and API schemas
+  observability.rs        Request IDs, token usage normalization, and safe usage logs
   openapi.rs              OpenAPI metadata and bearer scheme
   handlers/               One HTTP handler per endpoint
   middleware/auth.rs      Gateway bearer authentication
@@ -59,12 +62,13 @@ Keep `main.rs` focused on startup. Route assembly belongs in `app.rs`; handlers 
 - Gateway tokens are SHA-256 hashed at startup and compared using a constant-time digest comparison. Missing gateway configuration fails closed with `503`; invalid credentials return `401` and a bearer challenge.
 - The upstream URLs are fixed in source. Do not accept an arbitrary provider URL from a client request; that would create a server-side request forgery risk.
 - Provider errors are mapped to generic gateway errors. Logs may include the provider name and upstream status, but not the upstream body or request content.
+- Usage logs include only the generated request ID, provider, configured model, token counts, usage availability, and stream completion state. They never include prompts, completions, credentials, or client-provided request IDs.
 - Anthropic `metadata.user_id` must be an opaque, non-identifying value; do not send names, email addresses, phone numbers, or other personal information in this field.
 - The HTTP client uses a 10-second connection timeout and a 90-second request timeout. Buffered upstream responses are capped at 16 MiB. Streaming responses are passed through without buffering.
 - Requests are capped at 1 MiB. Current chat validation limits requests to 100 messages and 32,000 bytes per text message.
 - `MAX_COMPLETION_TOKENS` is applied to both normal and streaming requests. It controls requested output tokens; it is not a request-rate or total-spend limit.
 - When adding provider support, confirm each provider's authentication, request fields, error behavior, streaming format, and limits. Do not assume every OpenAI-compatible endpoint implements every option identically. Document provider-specific limitations.
-- The Anthropic adapter uses a fixed `anthropic-version` header and a fixed API endpoint. It exposes text-only content through the gateway's current string-content schema, ignores non-text response blocks, and does not implement tool calls or stream usage reporting.
+- The Anthropic adapter uses a fixed `anthropic-version` header and a fixed API endpoint. It exposes text-only content through the gateway's current string-content schema and ignores non-text response blocks. Tool calls are not implemented.
 - Do not introduce retries for a request after streamed content has reached the client. Any future retry or fallback policy must account for duplicate billing and partial responses.
 
 ## Change practices
@@ -81,7 +85,7 @@ Keep `main.rs` focused on startup. Route assembly belongs in `app.rs`; handlers 
 ## Known limitations and future work
 
 - The gateway currently has one shared client key, not per-client keys or revocation.
-- Request rate limits, shared Redis counters, budgets, and usage/cost accounting are not implemented.
+- Request rate limits, shared Redis counters, budgets, persistent usage records, and cost estimation are not implemented. Usage is available in response fields and structured logs only.
 - The Anthropic adapter supports text content and selected options; image content, tool calls, and full parity with Anthropic Messages are not implemented.
 - Provider-specific option compatibility is not yet represented as a capability registry.
 - The configured output-token ceiling does not limit input tokens, total request rate, or aggregate spend.

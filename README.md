@@ -11,6 +11,7 @@ RustyRouter is an OpenAI-style LLM gateway built with Rust, Axum, and Tokio. It 
 - Configurable completion-token default and maximum
 - Swagger UI and generated OpenAPI document
 - Request validation, bounded request and buffered response sizes, and sanitized provider errors
+- Normalized token usage, request IDs, and privacy-safe usage logs
 
 ## Quick start
 
@@ -72,6 +73,8 @@ curl http://127.0.0.1:8080/v1/chat/completions -H "Authorization: Bearer YOUR_GA
 The default OpenAI route accepts a client-facing model alias and sends requests to `OPENAI_MODEL`. To select another configured provider, use the exact prefixed model ID returned by `/v1/models`, such as `gemini/gemini-3-flash-preview` or `anthropic/claude-sonnet-4-6`. Gemini uses Google's OpenAI-compatible endpoint. Anthropic uses the native Messages API, with its request and text response translated to the gateway's Chat Completions format. Its SSE events are translated to OpenAI-style chunks. The adapter supports text conversations and selected Anthropic options (`stop`, `metadata`, `thinking`, and `output_config`); tool calls and unsupported OpenAI options return `400`. `temperature` and `top_p` are accepted only when omitted or set to the adapter's Anthropic defaults. The legacy `max_tokens` option is normalized to the gateway's output-token limit.
 
 See Anthropic's [Messages API reference](https://platform.claude.com/docs/en/api/messages/create) and [streaming event documentation](https://platform.claude.com/docs/en/build-with-claude/streaming) for provider behavior and event details.
+
+Successful chat responses include an `x-request-id` header. Token usage is returned when the provider supplies it and is logged with the request ID, provider, and model; prompts, completions, and credentials are never included in usage logs. For streamed requests, set `stream_options.include_usage` to `true` to receive a final usage chunk. Usage records are not persisted and cost estimation is not implemented.
 
 For streaming, set `stream` to `true` and use `curl -N` to disable client-side output buffering:
 

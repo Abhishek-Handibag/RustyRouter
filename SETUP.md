@@ -50,6 +50,8 @@ curl http://127.0.0.1:8080/v1/models/gemini%2Fgemini-3-flash-preview -H "Authori
 
 The default OpenAI route accepts the client's `model` field as an alias and sends requests to the configured `OPENAI_MODEL` upstream. Provider-prefixed model IDs select Gemini or Anthropic. Set `stream` to `true` to receive OpenAI-style server-sent events as they arrive.
 
+Successful chat responses include an `x-request-id` header that also appears in token usage logs. Non-streaming responses return normalized `prompt_tokens`, `completion_tokens`, and `total_tokens` when the provider supplies them. For streams, add `"stream_options":{"include_usage":true}` to receive the final usage chunk. Usage logs contain only the request ID, provider, configured model, token counts, and stream completion state; usage data is not persisted.
+
 For example, send a chat request with `model` set to any client-facing alias:
 
 ```text
