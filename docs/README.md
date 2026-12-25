@@ -19,6 +19,7 @@ RustyRouter is an OpenAI-style LLM gateway implemented with Rust, Axum, and Toki
 - Explicit provider model IDs are selected by prefix and must match the configured model exactly: `gemini/<GEMINI_MODEL>` and `anthropic/<ANTHROPIC_MODEL>`. `openai/<OPENAI_MODEL>` is also accepted.
 - Gemini uses Google's OpenAI-compatible chat-completions endpoint. Anthropic uses its native Messages API; the provider module translates text requests and responses, including SSE events, to the gateway's OpenAI-style contract.
 - The Anthropic adapter supports text-only user/assistant conversations, leading system/developer prompts, output-token limits, stop sequences, and selected Anthropic options (`metadata`, `thinking`, `output_config`). Unsupported OpenAI request options, tool messages, or system/developer messages after conversation content return `400`. `temperature` and `top_p` are accepted only when omitted or set to the adapter's Anthropic defaults.
+- Anthropic prompt usage includes uncached, cache-created, and cache-read input tokens so the gateway's `prompt_tokens` count reflects total input processing.
 - OpenAI-compatible provider options are forwarded. The gateway normalizes `max_tokens` to its provider-specific output-token field and applies a configured default and ceiling.
 
 ## Configuration

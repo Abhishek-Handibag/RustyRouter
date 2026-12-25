@@ -5,7 +5,7 @@ use async_stream::try_stream;
 use bytes::Bytes;
 use futures_util::StreamExt;
 use ring::rand::{SecureRandom, SystemRandom};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::{models::CompletionUsage, providers::ProviderStream};
 
@@ -83,6 +83,10 @@ pub fn meter_stream(
         let mut pending = Vec::new();
         let mut usage = None;
         let mut logged = false;
+        let mut usage_emitted = false;
+        let mut completion_id = "chatcmpl-unknown".to_owned();
+        let mut response_model = model.clone();
+        let mut created = 0_u64;
 
         while let Some(item) = upstream.next().await {
             let chunk = match item {
@@ -97,22 +101,35 @@ pub fn meter_stream(
             while let Some(frame_length) = find_sse_frame(&pending) {
                 let frame = pending.drain(..frame_length).collect::<Vec<_>>();
                 let metadata = inspect_sse_frame(&frame);
+                if let Some(id) = metadata.id.as_ref() {
+                    completion_id.clone_from(id);
+                }
+                if let Some(stream_model) = metadata.model.as_ref() {
+                    response_model.clone_from(stream_model);
+                }
+                if let Some(timestamp) = metadata.created {
+                    created = timestamp;
+                }
                 if let Some(frame_usage) = metadata.usage {
                     usage = Some(frame_usage);
-                }
-                if metadata.usage_only && !logged {
-                    log_completion_usage(&request_id, provider, &model, usage, true);
-                    logged = true;
                 }
                 if metadata.done && !logged {
                     log_completion_usage(&request_id, provider, &model, usage, true);
                     logged = true;
                 }
 
-                if expose_usage {
+                if metadata.done {
+                    if expose_usage && !usage_emitted {
+                        if let Some(counts) = usage {
+                            yield encode_usage_chunk(&completion_id, &response_model, created, counts)?;
+                            usage_emitted = true;
+                        }
+                    }
                     yield Bytes::from(frame);
                 } else if !metadata.usage_only {
-                    if metadata.has_usage {
+                    let should_strip_usage = metadata.has_usage
+                        && (!expose_usage || metadata.usage_object);
+                    if should_strip_usage {
                         yield Bytes::from(strip_usage_field(&frame).unwrap_or(frame));
                     } else {
                         yield Bytes::from(frame);
@@ -127,21 +144,34 @@ pub fn meter_stream(
 
         if !pending.is_empty() {
             let metadata = inspect_sse_frame(&pending);
+            if let Some(id) = metadata.id.as_ref() {
+                completion_id.clone_from(id);
+            }
+            if let Some(stream_model) = metadata.model.as_ref() {
+                response_model.clone_from(stream_model);
+            }
+            if let Some(timestamp) = metadata.created {
+                created = timestamp;
+            }
             if let Some(frame_usage) = metadata.usage {
                 usage = Some(frame_usage);
-            }
-            if metadata.usage_only && !logged {
-                log_completion_usage(&request_id, provider, &model, usage, true);
-                logged = true;
             }
             if metadata.done && !logged {
                 log_completion_usage(&request_id, provider, &model, usage, true);
                 logged = true;
             }
-            if expose_usage {
+            if metadata.done {
+                if expose_usage && !usage_emitted {
+                    if let Some(counts) = usage {
+                        yield encode_usage_chunk(&completion_id, &response_model, created, counts)?;
+                        usage_emitted = true;
+                    }
+                }
                 yield Bytes::from(pending);
             } else if !metadata.usage_only {
-                if metadata.has_usage {
+                let should_strip_usage = metadata.has_usage
+                    && (!expose_usage || metadata.usage_object);
+                if should_strip_usage {
                     yield Bytes::from(strip_usage_field(&pending).unwrap_or(pending));
                 } else {
                     yield Bytes::from(pending);
@@ -151,6 +181,11 @@ pub fn meter_stream(
 
         if !logged {
             log_completion_usage(&request_id, provider, &model, usage, false);
+        }
+        if expose_usage && !usage_emitted {
+            if let Some(counts) = usage {
+                yield encode_usage_chunk(&completion_id, &response_model, created, counts)?;
+            }
         }
     };
     Box::pin(metered)
@@ -181,7 +216,11 @@ struct SseFrameMetadata {
     usage: Option<CompletionUsage>,
     usage_only: bool,
     has_usage: bool,
+    usage_object: bool,
     done: bool,
+    id: Option<String>,
+    model: Option<String>,
+    created: Option<u64>,
 }
 
 fn inspect_sse_frame(frame: &[u8]) -> SseFrameMetadata {
@@ -199,7 +238,11 @@ fn inspect_sse_frame(frame: &[u8]) -> SseFrameMetadata {
             usage: None,
             usage_only: false,
             has_usage: false,
+            usage_object: false,
             done: true,
+            id: None,
+            model: None,
+            created: None,
         };
     }
 
@@ -212,20 +255,57 @@ fn inspect_sse_frame(frame: &[u8]) -> SseFrameMetadata {
         .as_ref()
         .and_then(Value::as_object)
         .is_some_and(|object| object.contains_key("usage"));
+    let usage_object = parsed
+        .as_ref()
+        .and_then(|value| value.get("usage"))
+        .is_some_and(Value::is_object);
     let usage_only = parsed.as_ref().is_some_and(|value| {
-        value
-            .get("choices")
-            .and_then(Value::as_array)
-            .is_some_and(Vec::is_empty)
-            && value.get("usage").is_some_and(Value::is_object)
+        usage_object
+            && value
+                .get("choices")
+                .and_then(Value::as_array)
+                .is_none_or(Vec::is_empty)
     });
 
     SseFrameMetadata {
         usage,
         usage_only,
         has_usage,
+        usage_object,
         done: false,
+        id: parsed
+            .as_ref()
+            .and_then(|value| value.get("id"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        model: parsed
+            .as_ref()
+            .and_then(|value| value.get("model"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        created: parsed
+            .as_ref()
+            .and_then(|value| value.get("created"))
+            .and_then(Value::as_u64),
     }
+}
+
+fn encode_usage_chunk(
+    completion_id: &str,
+    model: &str,
+    created: u64,
+    usage: CompletionUsage,
+) -> Result<Bytes, std::io::Error> {
+    let chunk = json!({
+        "id": completion_id,
+        "object": "chat.completion.chunk",
+        "created": created,
+        "model": model,
+        "choices": [],
+        "usage": usage
+    });
+    let serialized = serde_json::to_string(&chunk).map_err(std::io::Error::other)?;
+    Ok(Bytes::from(format!("data: {serialized}\n\n")))
 }
 
 fn strip_usage_field(frame: &[u8]) -> Option<Vec<u8>> {
