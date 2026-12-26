@@ -12,6 +12,7 @@ RustyRouter is an OpenAI-style LLM gateway built with Rust, Axum, and Tokio. It 
 - Swagger UI and generated OpenAPI document
 - Request validation, bounded request and buffered response sizes, and sanitized provider errors
 - Normalized token usage, request IDs, and privacy-safe usage logs
+- Automated tests for authentication, request validation, provider routing, translation, streaming, and size limits
 
 ## Quick start
 

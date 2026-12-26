@@ -46,6 +46,7 @@ src/
   app.rs                  Axum route and middleware composition
   config.rs               Environment and .env configuration
   errors.rs               Sanitized gateway error responses
+  limits.rs               Shared request and upstream response size checks
   models.rs               Request validation and API schemas
   observability.rs        Request IDs, token usage normalization, and safe usage logs
   openapi.rs              OpenAPI metadata and bearer scheme
@@ -82,6 +83,10 @@ Keep `main.rs` focused on startup. Route assembly belongs in `app.rs`; handlers 
 6. Update OpenAPI schemas and endpoint docs whenever request, response, authentication, or error behavior changes.
 7. Update this guide for architecture, security, configuration, provider, or operational changes; update the root README and `SETUP.md` for user-facing or setup changes.
 8. Format Rust code with `cargo fmt` and use `cargo check` to verify compilation. Add focused tests for behavior changes when the task and active instructions call for test work.
+
+## Automated tests
+
+Run `cargo test` before considering a behavior change complete. Tests stay local and do not call provider APIs. Current coverage includes bearer authentication, malformed requests and token limits, configured provider aliases, Anthropic request/response and SSE translation, split SSE frames and usage filtering, and request/response size boundaries.
 
 ## Known limitations and future work
 
