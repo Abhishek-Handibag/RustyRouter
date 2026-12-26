@@ -2,6 +2,7 @@ mod app;
 mod config;
 mod errors;
 mod handlers;
+mod limits;
 mod middleware;
 mod models;
 mod observability;

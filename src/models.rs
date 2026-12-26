@@ -183,3 +183,131 @@ pub struct Model {
     pub created: u64,
     pub owned_by: &'static str,
 }
+
+#[cfg(test)]
+mod tests {
+    use axum::{http::StatusCode, response::IntoResponse};
+    use serde_json::{Value, from_value, json};
+
+    use super::ChatCompletionRequest;
+
+    fn request(value: Value) -> ChatCompletionRequest {
+        from_value(value).expect("fixture should match the chat request schema")
+    }
+
+    fn error_status(error: crate::errors::ApiError) -> StatusCode {
+        error.into_response().status()
+    }
+
+    fn successful_limit(result: Result<u32, crate::errors::ApiError>) -> u32 {
+        match result {
+            Ok(limit) => limit,
+            Err(error) => panic!("expected a valid token limit, got {}", error_status(error)),
+        }
+    }
+
+    #[test]
+    fn completion_token_limit_uses_default_and_legacy_alias() {
+        let default = request(json!({
+            "model": "alias",
+            "messages": [{"role": "user", "content": "hello"}]
+        }));
+        assert_eq!(successful_limit(default.completion_token_limit(4096)), 4096);
+
+        let legacy = request(json!({
+            "model": "alias",
+            "messages": [{"role": "user", "content": "hello"}],
+            "max_tokens": 32
+        }));
+        assert_eq!(successful_limit(legacy.completion_token_limit(4096)), 32);
+    }
+
+    #[test]
+    fn completion_token_limit_rejects_conflicts_zero_and_over_limit() {
+        let both = request(json!({
+            "model": "alias",
+            "messages": [{"role": "user", "content": "hello"}],
+            "max_tokens": 32,
+            "max_completion_tokens": 32
+        }));
+        assert_eq!(
+            error_status(both.completion_token_limit(4096).unwrap_err()),
+            StatusCode::BAD_REQUEST
+        );
+
+        let zero = request(json!({
+            "model": "alias",
+            "messages": [{"role": "user", "content": "hello"}],
+            "max_completion_tokens": 0
+        }));
+        assert_eq!(
+            error_status(zero.completion_token_limit(4096).unwrap_err()),
+            StatusCode::BAD_REQUEST
+        );
+
+        let over_limit = request(json!({
+            "model": "alias",
+            "messages": [{"role": "user", "content": "hello"}],
+            "max_completion_tokens": 4097
+        }));
+        assert_eq!(
+            error_status(over_limit.completion_token_limit(4096).unwrap_err()),
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[test]
+    fn invalid_json_types_and_message_limits_are_rejected() {
+        assert!(
+            from_value::<ChatCompletionRequest>(json!({
+                "model": "alias",
+                "messages": [{"role": "user", "content": 42}]
+            }))
+            .is_err()
+        );
+
+        assert!(
+            from_value::<ChatCompletionRequest>(json!({
+                "model": "alias",
+                "messages": [{"role": "developer-ish", "content": "hello"}]
+            }))
+            .is_err()
+        );
+
+        let no_messages = request(json!({"model": "alias", "messages": []}));
+        assert_eq!(
+            error_status(no_messages.validate().unwrap_err()),
+            StatusCode::BAD_REQUEST
+        );
+
+        let too_many_messages = request(json!({
+            "model": "alias",
+            "messages": (0..101).map(|_| json!({"role": "user", "content": "x"})).collect::<Vec<_>>()
+        }));
+        assert_eq!(
+            error_status(too_many_messages.validate().unwrap_err()),
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[test]
+    fn stream_usage_requires_streaming() {
+        let invalid = request(json!({
+            "model": "alias",
+            "messages": [{"role": "user", "content": "hello"}],
+            "stream_options": {"include_usage": true}
+        }));
+        assert_eq!(
+            error_status(invalid.validate().unwrap_err()),
+            StatusCode::BAD_REQUEST
+        );
+
+        let valid = request(json!({
+            "model": "alias",
+            "messages": [{"role": "user", "content": "hello"}],
+            "stream": true,
+            "stream_options": {"include_usage": true}
+        }));
+        assert!(valid.validate().is_ok());
+    }
+}

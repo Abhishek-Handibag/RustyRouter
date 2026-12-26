@@ -8,6 +8,7 @@ use utoipa_swagger_ui::SwaggerUi;
 
 use crate::{
     handlers::{chat_completions, get_model, health, list_models},
+    limits::MAX_REQUEST_BODY_BYTES,
     middleware::auth::{GatewayAuth, require_bearer_token},
     openapi::ApiDoc,
     providers::router::ProviderRouter,
@@ -24,7 +25,153 @@ pub fn router(provider: ProviderRouter, gateway_auth: GatewayAuth) -> Router {
     Router::new()
         .route("/health", get(health))
         .merge(protected_chat_routes)
-        .layer(DefaultBodyLimit::max(1024 * 1024))
+        .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .merge(SwaggerUi::new("/swagger-ui").url("/api-doc/openapi.json", ApiDoc::openapi()))
         .with_state(provider)
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::{
+        Router,
+        body::Body,
+        http::{
+            HeaderValue, Request, StatusCode,
+            header::{AUTHORIZATION, CONTENT_TYPE},
+        },
+    };
+    use tower::ServiceExt;
+
+    use crate::{
+        config::Config, limits::MAX_REQUEST_BODY_BYTES, middleware::auth::GatewayAuth,
+        providers::router::ProviderRouter,
+    };
+
+    use super::router;
+
+    const TEST_TOKEN: &str = "rusty-router-test-token-with-32-bytes-minimum";
+    const TEST_AUTHORIZATION: &str = "Bearer rusty-router-test-token-with-32-bytes-minimum";
+
+    fn test_router(gateway_token: Option<&str>) -> Router {
+        let provider = ProviderRouter::new(Config {
+            gateway_api_key: gateway_token.map(str::to_owned),
+            openai_api_key: None,
+            openai_model: "test-model".to_owned(),
+            gemini_api_key: None,
+            gemini_model: None,
+            anthropic_api_key: None,
+            anthropic_model: None,
+            max_completion_tokens: 4096,
+        })
+        .expect("test HTTP client should initialize");
+        router(provider, GatewayAuth::new(gateway_token))
+    }
+
+    async fn post_chat(app: Router, authorization: Option<&str>, body: Body) -> StatusCode {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/v1/chat/completions")
+            .header(CONTENT_TYPE, "application/json")
+            .body(body)
+            .expect("test request should build");
+        if let Some(authorization) = authorization {
+            request.headers_mut().insert(
+                axum::http::header::AUTHORIZATION,
+                authorization.parse().expect("header should be valid"),
+            );
+        }
+        app.oneshot(request)
+            .await
+            .expect("router response should be infallible")
+            .status()
+    }
+
+    #[tokio::test]
+    async fn chat_route_requires_a_single_valid_bearer_token() {
+        let body =
+            || Body::from(r#"{"model":"default","messages":[{"role":"user","content":"hello"}]}"#);
+
+        assert_eq!(
+            post_chat(test_router(Some(TEST_TOKEN)), None, body()).await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            post_chat(
+                test_router(Some(TEST_TOKEN)),
+                Some("Basic wrong-token"),
+                body()
+            )
+            .await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            post_chat(
+                test_router(Some(TEST_TOKEN)),
+                Some("Bearer not-the-gateway-token"),
+                body()
+            )
+            .await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            post_chat(
+                test_router(Some(TEST_TOKEN)),
+                Some(TEST_AUTHORIZATION),
+                body()
+            )
+            .await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            post_chat(test_router(None), None, body()).await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+
+    #[tokio::test]
+    async fn duplicate_authorization_headers_are_rejected() {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/v1/chat/completions")
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                r#"{"model":"default","messages":[{"role":"user","content":"hello"}]}"#,
+            ))
+            .expect("test request should build");
+        request
+            .headers_mut()
+            .append(AUTHORIZATION, HeaderValue::from_static(TEST_AUTHORIZATION));
+        request
+            .headers_mut()
+            .append(AUTHORIZATION, HeaderValue::from_static(TEST_AUTHORIZATION));
+
+        let response = test_router(Some(TEST_TOKEN))
+            .oneshot(request)
+            .await
+            .expect("router response should be infallible");
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn malformed_json_and_oversized_request_bodies_are_rejected() {
+        assert_eq!(
+            post_chat(
+                test_router(Some(TEST_TOKEN)),
+                Some(TEST_AUTHORIZATION),
+                Body::from("{"),
+            )
+            .await,
+            StatusCode::BAD_REQUEST
+        );
+
+        assert_eq!(
+            post_chat(
+                test_router(Some(TEST_TOKEN)),
+                Some(TEST_AUTHORIZATION),
+                Body::from(vec![b'a'; MAX_REQUEST_BODY_BYTES + 1]),
+            )
+            .await,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+    }
 }
