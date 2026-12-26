@@ -6,7 +6,12 @@ use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 use std::io;
 
-use crate::{errors::ApiError, models::ChatCompletionRequest, providers::ProviderStream};
+use crate::{
+    errors::ApiError,
+    limits::{declared_size_exceeds, would_exceed_limit},
+    models::ChatCompletionRequest,
+    providers::ProviderStream,
+};
 
 const MESSAGES_URL: &str = "https://api.anthropic.com/v1/messages";
 const ANTHROPIC_VERSION: &str = "2026-10-21";
@@ -48,16 +53,13 @@ impl AnthropicProvider {
         request: &ChatCompletionRequest,
     ) -> Result<Value, ApiError> {
         let mut response = self.send(request, false).await?;
-        if response
-            .content_length()
-            .is_some_and(|length| length > MAX_RESPONSE_BYTES as u64)
-        {
+        if declared_size_exceeds(response.content_length(), MAX_RESPONSE_BYTES) {
             return Err(ApiError::upstream_error());
         }
 
         let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(map_transport_error)? {
-            if body.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+            if would_exceed_limit(body.len(), chunk.len(), MAX_RESPONSE_BYTES) {
                 return Err(ApiError::upstream_error());
             }
             body.extend_from_slice(&chunk);
@@ -73,79 +75,13 @@ impl AnthropicProvider {
     ) -> Result<ProviderStream, ApiError> {
         let response = self.send(request, true).await?;
         let mut events = response.bytes_stream().eventsource();
-        let model = self.model.clone();
+        let mut translator = AnthropicStreamTranslator::new(self.model.clone());
         let stream = try_stream! {
-            let mut completion_id = None;
-            let mut prompt_tokens = 0_u64;
-            let mut completion_tokens = 0_u64;
             while let Some(event) = events.next().await {
                 let event = event.map_err(io::Error::other)?;
                 let data: Value = serde_json::from_str(&event.data).map_err(io::Error::other)?;
-                match event.event.as_str() {
-                    "message_start" => {
-                        let message = data.get("message").unwrap_or(&Value::Null);
-                        prompt_tokens = message
-                            .get("usage")
-                            .and_then(anthropic_total_input_tokens)
-                            .unwrap_or(0);
-                        let provider_id = message.get("id").and_then(Value::as_str).unwrap_or("unknown");
-                        let id = format!("chatcmpl-{provider_id}");
-                        completion_id = Some(id.clone());
-                        let chunk = json!({
-                            "id": id,
-                            "object": "chat.completion.chunk",
-                            "created": 0,
-                            "model": message.get("model").and_then(Value::as_str).unwrap_or(&model),
-                            "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": null}]
-                        });
-                        yield encode_sse(&chunk)?;
-                    }
-                    "content_block_delta" => {
-                        if data.pointer("/delta/type").and_then(Value::as_str) == Some("text_delta") {
-                            if let Some(text) = data.pointer("/delta/text").and_then(Value::as_str) {
-                                let chunk = json!({
-                                    "id": completion_id.as_deref().unwrap_or("chatcmpl-unknown"),
-                                    "object": "chat.completion.chunk",
-                                    "created": 0,
-                                    "model": model,
-                                    "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": null}]
-                                });
-                                yield encode_sse(&chunk)?;
-                            }
-                        }
-                    }
-                    "message_delta" => {
-                        completion_tokens = data
-                            .pointer("/usage/output_tokens")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(completion_tokens);
-                        let finish_reason = map_stop_reason(data.pointer("/delta/stop_reason").and_then(Value::as_str));
-                        let chunk = json!({
-                            "id": completion_id.as_deref().unwrap_or("chatcmpl-unknown"),
-                            "object": "chat.completion.chunk",
-                            "created": 0,
-                            "model": model,
-                            "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}]
-                        });
-                        yield encode_sse(&chunk)?;
-                        let usage_chunk = json!({
-                            "id": completion_id.as_deref().unwrap_or("chatcmpl-unknown"),
-                            "object": "chat.completion.chunk",
-                            "created": 0,
-                            "model": model,
-                            "choices": [],
-                            "usage": {
-                                "prompt_tokens": prompt_tokens,
-                                "completion_tokens": completion_tokens,
-                                "total_tokens": prompt_tokens.saturating_add(completion_tokens)
-                            }
-                        });
-                        yield encode_sse(&usage_chunk)?;
-                    }
-                    "error" => Err(io::Error::other("Anthropic stream returned an error"))?,
-                    "message_stop" => yield Bytes::from_static(b"data: [DONE]\n\n"),
-                    "ping" | "content_block_start" | "content_block_stop" => {}
-                    _ => {}
+                for chunk in translator.handle(&event.event, data)? {
+                    yield chunk;
                 }
             }
         };
@@ -293,6 +229,99 @@ impl AnthropicProvider {
     }
 }
 
+struct AnthropicStreamTranslator {
+    model: String,
+    completion_id: Option<String>,
+    prompt_tokens: u64,
+    completion_tokens: u64,
+}
+
+impl AnthropicStreamTranslator {
+    fn new(model: String) -> Self {
+        Self {
+            model,
+            completion_id: None,
+            prompt_tokens: 0,
+            completion_tokens: 0,
+        }
+    }
+
+    fn handle(&mut self, event_name: &str, data: Value) -> Result<Vec<Bytes>, io::Error> {
+        let completion_id = self.completion_id.as_deref().unwrap_or("chatcmpl-unknown");
+        match event_name {
+            "message_start" => {
+                let message = data.get("message").unwrap_or(&Value::Null);
+                self.prompt_tokens = message
+                    .get("usage")
+                    .and_then(anthropic_total_input_tokens)
+                    .unwrap_or(0);
+                let provider_id = message
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown");
+                let id = format!("chatcmpl-{provider_id}");
+                self.completion_id = Some(id.clone());
+                let chunk = json!({
+                    "id": id,
+                    "object": "chat.completion.chunk",
+                    "created": 0,
+                    "model": message.get("model").and_then(Value::as_str).unwrap_or(&self.model),
+                    "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": null}]
+                });
+                Ok(vec![encode_sse(&chunk)?])
+            }
+            "content_block_delta" => {
+                if data.pointer("/delta/type").and_then(Value::as_str) != Some("text_delta") {
+                    return Ok(Vec::new());
+                }
+                let Some(text) = data.pointer("/delta/text").and_then(Value::as_str) else {
+                    return Ok(Vec::new());
+                };
+                let chunk = json!({
+                    "id": completion_id,
+                    "object": "chat.completion.chunk",
+                    "created": 0,
+                    "model": self.model,
+                    "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": null}]
+                });
+                Ok(vec![encode_sse(&chunk)?])
+            }
+            "message_delta" => {
+                self.completion_tokens = data
+                    .pointer("/usage/output_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(self.completion_tokens);
+                let finish_reason =
+                    map_stop_reason(data.pointer("/delta/stop_reason").and_then(Value::as_str));
+                let finish_chunk = json!({
+                    "id": completion_id,
+                    "object": "chat.completion.chunk",
+                    "created": 0,
+                    "model": self.model,
+                    "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}]
+                });
+                let usage_chunk = json!({
+                    "id": completion_id,
+                    "object": "chat.completion.chunk",
+                    "created": 0,
+                    "model": self.model,
+                    "choices": [],
+                    "usage": {
+                        "prompt_tokens": self.prompt_tokens,
+                        "completion_tokens": self.completion_tokens,
+                        "total_tokens": self.prompt_tokens.saturating_add(self.completion_tokens)
+                    }
+                });
+                Ok(vec![encode_sse(&finish_chunk)?, encode_sse(&usage_chunk)?])
+            }
+            "error" => Err(io::Error::other("Anthropic stream returned an error")),
+            "message_stop" => Ok(vec![Bytes::from_static(b"data: [DONE]\n\n")]),
+            "ping" | "content_block_start" | "content_block_stop" => Ok(Vec::new()),
+            _ => Ok(Vec::new()),
+        }
+    }
+}
+
 fn to_openai_completion(response: Value, configured_model: &str) -> Result<Value, ApiError> {
     let content = response
         .get("content")
@@ -368,5 +397,214 @@ fn map_transport_error(error: reqwest::Error) -> ApiError {
         ApiError::provider_timeout()
     } else {
         ApiError::upstream_error()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::{http::StatusCode, response::IntoResponse};
+    use reqwest::Client;
+    use serde_json::{Value, from_value, json};
+
+    use crate::models::ChatCompletionRequest;
+
+    use super::{AnthropicProvider, AnthropicStreamTranslator, to_openai_completion};
+
+    fn provider() -> AnthropicProvider {
+        AnthropicProvider::new(
+            Client::new(),
+            Some("test-key".to_owned()),
+            "claude-test".to_owned(),
+            4096,
+        )
+    }
+
+    fn request(value: Value) -> ChatCompletionRequest {
+        from_value(value).expect("fixture should match chat request schema")
+    }
+
+    fn event_data(bytes: &[u8]) -> Value {
+        let frame = std::str::from_utf8(bytes).expect("SSE should be UTF-8");
+        let data = frame
+            .lines()
+            .find_map(|line| line.strip_prefix("data: "))
+            .expect("SSE frame should contain data");
+        serde_json::from_str(data).expect("SSE data should be JSON")
+    }
+
+    fn error_status(error: crate::errors::ApiError) -> StatusCode {
+        error.into_response().status()
+    }
+
+    fn successful_json(result: Result<Value, crate::errors::ApiError>) -> Value {
+        match result {
+            Ok(value) => value,
+            Err(error) => panic!(
+                "expected valid provider translation, got {}",
+                error_status(error)
+            ),
+        }
+    }
+
+    #[test]
+    fn request_translation_hoists_leading_system_messages_and_maps_limits() {
+        let request = request(json!({
+            "model": "anthropic/claude-test",
+            "messages": [
+                {"role": "system", "content": "system guidance"},
+                {"role": "developer", "content": "developer guidance"},
+                {"role": "user", "content": "hello"},
+                {"role": "assistant", "content": "hi"}
+            ],
+            "max_tokens": 64,
+            "stop": ["END", "STOP"],
+            "stream": true
+        }));
+        let payload =
+            successful_json(provider().to_anthropic_request(&request, request.stream_requested()));
+
+        assert_eq!(payload["model"], "claude-test");
+        assert_eq!(payload["max_tokens"], 64);
+        assert_eq!(payload["system"], "system guidance\ndeveloper guidance");
+        assert_eq!(payload["stream"], true);
+        assert_eq!(payload["stop_sequences"], json!(["END", "STOP"]));
+        assert_eq!(payload["messages"][0]["role"], "user");
+        assert_eq!(payload["messages"][1]["role"], "assistant");
+    }
+
+    #[test]
+    fn unsupported_options_and_tool_messages_return_bad_request() {
+        let unsupported = request(json!({
+            "model": "anthropic/claude-test",
+            "messages": [{"role": "user", "content": "hello"}],
+            "presence_penalty": 0.5
+        }));
+        assert_eq!(
+            error_status(
+                provider()
+                    .to_anthropic_request(&unsupported, false)
+                    .unwrap_err()
+            ),
+            StatusCode::BAD_REQUEST
+        );
+
+        let tool_message = request(json!({
+            "model": "anthropic/claude-test",
+            "messages": [{"role": "tool", "content": "tool result"}]
+        }));
+        assert_eq!(
+            error_status(
+                provider()
+                    .to_anthropic_request(&tool_message, false)
+                    .unwrap_err()
+            ),
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[test]
+    fn response_translation_counts_cached_input_and_maps_finish_reason() {
+        let response = successful_json(to_openai_completion(
+            json!({
+                "id": "msg_test",
+                "model": "claude-test",
+                "content": [
+                    {"type": "thinking", "thinking": "hidden"},
+                    {"type": "text", "text": "hello"}
+                ],
+                "stop_reason": "max_tokens",
+                "usage": {
+                    "input_tokens": 10,
+                    "cache_creation_input_tokens": 5,
+                    "cache_read_input_tokens": 15,
+                    "output_tokens": 7
+                }
+            }),
+            "claude-configured",
+        ));
+
+        assert_eq!(response["choices"][0]["message"]["content"], "hello");
+        assert_eq!(response["choices"][0]["finish_reason"], "length");
+        assert_eq!(response["usage"]["prompt_tokens"], 30);
+        assert_eq!(response["usage"]["completion_tokens"], 7);
+        assert_eq!(response["usage"]["total_tokens"], 37);
+    }
+
+    #[test]
+    fn response_without_provider_usage_does_not_fabricate_zero_counts() {
+        let response = successful_json(to_openai_completion(
+            json!({"content": [{"type": "text", "text": "hello"}]}),
+            "claude-configured",
+        ));
+        assert!(response.get("usage").is_none());
+    }
+
+    #[test]
+    fn streaming_events_become_chat_chunks_and_one_usage_chunk() {
+        let mut translator = AnthropicStreamTranslator::new("claude-test".to_owned());
+
+        let start = translator
+            .handle(
+                "message_start",
+                json!({
+                    "message": {
+                        "id": "msg_test",
+                        "model": "claude-test",
+                        "usage": {
+                            "input_tokens": 10,
+                            "cache_creation_input_tokens": 5,
+                            "cache_read_input_tokens": 15
+                        }
+                    }
+                }),
+            )
+            .unwrap();
+        assert_eq!(
+            event_data(&start[0])["choices"][0]["delta"]["role"],
+            "assistant"
+        );
+
+        let text = translator
+            .handle(
+                "content_block_delta",
+                json!({"delta": {"type": "text_delta", "text": "hello"}}),
+            )
+            .unwrap();
+        assert_eq!(
+            event_data(&text[0])["choices"][0]["delta"]["content"],
+            "hello"
+        );
+
+        let finish = translator
+            .handle(
+                "message_delta",
+                json!({"delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 7}}),
+            )
+            .unwrap();
+        assert_eq!(finish.len(), 2);
+        assert_eq!(
+            event_data(&finish[0])["choices"][0]["finish_reason"],
+            "stop"
+        );
+        let usage = event_data(&finish[1]);
+        assert_eq!(usage["choices"], json!([]));
+        assert_eq!(usage["usage"]["prompt_tokens"], 30);
+        assert_eq!(usage["usage"]["completion_tokens"], 7);
+        assert_eq!(usage["usage"]["total_tokens"], 37);
+
+        let done = translator.handle("message_stop", Value::Null).unwrap();
+        assert_eq!(done[0].as_ref(), b"data: [DONE]\n\n");
+    }
+
+    #[test]
+    fn streaming_error_event_is_returned_as_an_error_without_provider_text() {
+        let mut translator = AnthropicStreamTranslator::new("claude-test".to_owned());
+        let error = translator
+            .handle(
+                "error",
+                json!({"error": {"message": "provider detail must not be forwarded"}}),
+            )
+            .unwrap_err();
+        assert_eq!(error.to_string(), "Anthropic stream returned an error");
     }
 }

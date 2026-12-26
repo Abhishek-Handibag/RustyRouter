@@ -344,3 +344,129 @@ fn find_sse_frame(buffer: &[u8]) -> Option<usize> {
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use bytes::Bytes;
+    use futures_util::{StreamExt, stream};
+    use serde_json::{Value, json};
+
+    use crate::providers::ProviderStream;
+
+    use super::{meter_stream, normalize_completion_usage};
+
+    fn source_stream(input: &str) -> ProviderStream {
+        let chunks = input
+            .as_bytes()
+            .chunks(7)
+            .map(Bytes::copy_from_slice)
+            .map(Ok::<_, io::Error>)
+            .collect::<Vec<_>>();
+        Box::pin(stream::iter(chunks))
+    }
+
+    async fn collect_text(mut stream: ProviderStream) -> String {
+        let mut output = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            output.extend_from_slice(&chunk.expect("test stream should not fail"));
+        }
+        String::from_utf8(output).expect("SSE output should be UTF-8")
+    }
+
+    #[test]
+    fn normalizes_provider_usage_aliases_and_preserves_extra_fields() {
+        let mut response = json!({
+            "usage": {
+                "input_tokens": 11,
+                "output_tokens": 7,
+                "total_tokens": 18,
+                "vendor_detail": "preserved"
+            }
+        });
+        let usage = normalize_completion_usage(&mut response).unwrap();
+        assert_eq!(usage.prompt_tokens, 11);
+        assert_eq!(usage.completion_tokens, 7);
+        assert_eq!(usage.total_tokens, 18);
+        assert_eq!(response["usage"]["prompt_tokens"], 11);
+        assert_eq!(response["usage"]["completion_tokens"], 7);
+        assert_eq!(response["usage"]["vendor_detail"], "preserved");
+    }
+
+    #[tokio::test]
+    async fn split_sse_frames_produce_one_normalized_final_usage_chunk() {
+        let input = concat!(
+            "data: {\"id\":\"chatcmpl-test\",\"created\":123,\"model\":\"gpt-test\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"},\"finish_reason\":null}],\"usage\":null}\n\n",
+            "data: {\"id\":\"chatcmpl-test\",\"created\":123,\"model\":\"gpt-test\",\"choices\":[],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":4,\"total_tokens\":13}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let output = collect_text(meter_stream(
+            source_stream(input),
+            "req-test".to_owned(),
+            "openai",
+            "gpt-test".to_owned(),
+            true,
+        ))
+        .await;
+
+        assert!(output.contains("hello"));
+        assert!(output.contains("data: [DONE]"));
+        let usage_chunks = output
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .filter_map(|data| serde_json::from_str::<Value>(data).ok())
+            .filter(|chunk| chunk.get("usage").is_some_and(Value::is_object))
+            .collect::<Vec<_>>();
+        assert_eq!(usage_chunks.len(), 1);
+        assert_eq!(usage_chunks[0]["choices"], json!([]));
+        assert_eq!(usage_chunks[0]["usage"]["total_tokens"], 13);
+    }
+
+    #[tokio::test]
+    async fn usage_fields_are_removed_when_client_did_not_request_them() {
+        let input = concat!(
+            "data: {\"id\":\"chatcmpl-test\",\"model\":\"gpt-test\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"},\"finish_reason\":null}],\"usage\":null}\n\n",
+            "data: {\"id\":\"chatcmpl-test\",\"model\":\"gpt-test\",\"choices\":[],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":4,\"total_tokens\":13}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let output = collect_text(meter_stream(
+            source_stream(input),
+            "req-test".to_owned(),
+            "gemini",
+            "gemini-test".to_owned(),
+            false,
+        ))
+        .await;
+
+        assert!(output.contains("hello"));
+        assert!(output.contains("data: [DONE]"));
+        assert!(!output.contains("usage"));
+    }
+
+    #[tokio::test]
+    async fn usage_on_intermediate_provider_chunks_is_emitted_only_at_the_end() {
+        let input = concat!(
+            "data: {\"id\":\"chatcmpl-test\",\"model\":\"gemini-test\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"one\"},\"finish_reason\":null}],\"usage\":{\"prompt_tokens\":8,\"completion_tokens\":1,\"total_tokens\":9}}\n\n",
+            "data: {\"id\":\"chatcmpl-test\",\"model\":\"gemini-test\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"two\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":8,\"completion_tokens\":2,\"total_tokens\":10}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let output = collect_text(meter_stream(
+            source_stream(input),
+            "req-test".to_owned(),
+            "gemini",
+            "gemini-test".to_owned(),
+            true,
+        ))
+        .await;
+        let usage_chunks = output
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .filter_map(|data| serde_json::from_str::<Value>(data).ok())
+            .filter(|chunk| chunk.get("usage").is_some_and(Value::is_object))
+            .collect::<Vec<_>>();
+
+        assert_eq!(usage_chunks.len(), 1);
+        assert_eq!(usage_chunks[0]["usage"]["completion_tokens"], 2);
+    }
+}

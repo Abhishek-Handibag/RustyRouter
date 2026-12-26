@@ -6,6 +6,7 @@ use std::{io, time::Duration};
 use crate::{
     config::Config,
     errors::ApiError,
+    limits::{declared_size_exceeds, would_exceed_limit},
     models::ChatCompletionRequest,
     observability::{log_completion_usage, meter_stream, normalize_completion_usage},
     providers::{ProviderStream, anthropic::AnthropicProvider},
@@ -102,16 +103,13 @@ impl ProviderRouter {
         let (provider_name, model, mut response) = match self.select_provider(&request.model)? {
             SelectedProvider::Compatible(provider) => {
                 let mut response = self.send_compatible(request, provider, false).await?;
-                if response
-                    .content_length()
-                    .is_some_and(|length| length > MAX_UPSTREAM_RESPONSE_BYTES as u64)
-                {
+                if declared_size_exceeds(response.content_length(), MAX_UPSTREAM_RESPONSE_BYTES) {
                     return Err(ApiError::upstream_error());
                 }
 
                 let mut body = Vec::new();
                 while let Some(chunk) = response.chunk().await.map_err(map_transport_error)? {
-                    if body.len().saturating_add(chunk.len()) > MAX_UPSTREAM_RESPONSE_BYTES {
+                    if would_exceed_limit(body.len(), chunk.len(), MAX_UPSTREAM_RESPONSE_BYTES) {
                         return Err(ApiError::upstream_error());
                     }
                     body.extend_from_slice(&chunk);
@@ -267,5 +265,121 @@ fn map_transport_error(error: reqwest::Error) -> ApiError {
         ApiError::provider_timeout()
     } else {
         ApiError::upstream_error()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::{http::StatusCode, response::IntoResponse};
+
+    use crate::config::Config;
+
+    use super::{ProviderRouter, SelectedProvider};
+
+    fn configured_router() -> ProviderRouter {
+        ProviderRouter::new(Config {
+            gateway_api_key: None,
+            openai_api_key: Some("openai-test-key".to_owned()),
+            openai_model: "gpt-test".to_owned(),
+            gemini_api_key: Some("gemini-test-key".to_owned()),
+            gemini_model: Some("gemini-test".to_owned()),
+            anthropic_api_key: Some("anthropic-test-key".to_owned()),
+            anthropic_model: Some("claude-test".to_owned()),
+            max_completion_tokens: 4096,
+        })
+        .expect("test HTTP client should initialize")
+    }
+
+    fn error_status(error: crate::errors::ApiError) -> StatusCode {
+        error.into_response().status()
+    }
+
+    fn selected_provider<'a>(
+        result: Result<SelectedProvider<'a>, crate::errors::ApiError>,
+    ) -> SelectedProvider<'a> {
+        match result {
+            Ok(provider) => provider,
+            Err(error) => panic!("expected provider route, got {}", error_status(error)),
+        }
+    }
+
+    #[test]
+    fn unprefixed_model_alias_selects_the_configured_openai_model() {
+        let router = configured_router();
+        let SelectedProvider::Compatible(provider) =
+            selected_provider(router.select_provider("friendly-alias"))
+        else {
+            panic!("unprefixed model should use the OpenAI-compatible route");
+        };
+        assert_eq!(provider.name, "openai");
+        assert_eq!(provider.model, "gpt-test");
+    }
+
+    #[test]
+    fn provider_prefixes_require_the_exact_configured_model() {
+        let router = configured_router();
+        for (requested, expected_provider, expected_model) in [
+            ("openai/gpt-test", "openai", "gpt-test"),
+            ("gemini/gemini-test", "gemini", "gemini-test"),
+        ] {
+            let SelectedProvider::Compatible(provider) =
+                selected_provider(router.select_provider(requested))
+            else {
+                panic!("compatible provider prefix should select a compatible route");
+            };
+            assert_eq!(provider.name, expected_provider);
+            assert_eq!(provider.model, expected_model);
+        }
+
+        let SelectedProvider::Anthropic(provider) =
+            selected_provider(router.select_provider("anthropic/claude-test"))
+        else {
+            panic!("Anthropic prefix should select native Messages route");
+        };
+        assert_eq!(provider.model_name(), "claude-test");
+
+        assert_eq!(
+            error_status(
+                router
+                    .select_provider("gemini/other-model")
+                    .err()
+                    .expect("incorrect provider model should fail")
+            ),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            error_status(
+                router
+                    .select_provider("unknown/model")
+                    .err()
+                    .expect("unknown provider should fail")
+            ),
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[test]
+    fn unavailable_provider_prefix_returns_service_unavailable() {
+        let router = ProviderRouter::new(Config {
+            gateway_api_key: None,
+            openai_api_key: None,
+            openai_model: "gpt-test".to_owned(),
+            gemini_api_key: None,
+            gemini_model: None,
+            anthropic_api_key: None,
+            anthropic_model: None,
+            max_completion_tokens: 4096,
+        })
+        .expect("test HTTP client should initialize");
+
+        assert_eq!(
+            error_status(
+                router
+                    .select_provider("gemini/gemini-test")
+                    .err()
+                    .expect("unconfigured provider should fail")
+            ),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
     }
 }
