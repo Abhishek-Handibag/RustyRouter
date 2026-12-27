@@ -16,7 +16,7 @@ If Rust is not installed, install Rust with `rustup` and reopen your terminal.
 
 ## Run the application
 
-Copy `.env.example` to `.env` and set `OPENAI_API_KEY` to your OpenAI API key and `GATEWAY_API_KEY` to a unique, high-entropy client token of at least 32 characters. The example placeholder and shorter values are rejected, so protected routes remain locked until a valid key is set. The `.env` file is ignored by Git. `OPENAI_MODEL` defaults to `gpt-6-luna`; set it in `.env` to select another OpenAI model.
+Copy `.env.example` to `.env` and set `OPENAI_API_KEY` to your OpenAI API key and `GATEWAY_API_KEY` to a unique, high-entropy client token of at least 32 characters. Empty values and values beginning with `replace-with-` (case-insensitive) are treated as unconfigured for gateway, OpenAI, Gemini, and Anthropic keys. Protected routes remain locked until a valid gateway key is set, and placeholder provider keys do not enable or advertise provider routes. The `.env` file is ignored by Git. `OPENAI_MODEL` defaults to `gpt-6-luna`; set it in `.env` to select another OpenAI model.
 
 `MAX_COMPLETION_TOKENS` defaults to `4096` and sets both the gateway default and maximum accepted output-token request. Set it from `1` to `128000`. Requests omitting both `max_completion_tokens` and the legacy `max_tokens` receive this default; requests exceeding it are rejected with `400`.
 
