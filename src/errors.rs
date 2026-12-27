@@ -26,8 +26,15 @@ impl ApiError {
     }
 
     pub fn from_json_rejection(rejection: JsonRejection) -> Self {
+        // Keep the gateway's client error contract stable across Axum versions.
+        // The configured body limit remains a distinct 413 response.
+        let status = if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            StatusCode::PAYLOAD_TOO_LARGE
+        } else {
+            StatusCode::BAD_REQUEST
+        };
         Self {
-            status: rejection.status(),
+            status,
             message: "Request body must be valid JSON matching the chat completions schema".into(),
             error_type: "invalid_request_error",
         }

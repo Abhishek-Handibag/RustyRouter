@@ -68,12 +68,22 @@ mod tests {
     }
 
     async fn post_chat(app: Router, authorization: Option<&str>, body: Body) -> StatusCode {
-        let mut request = Request::builder()
+        post_chat_with_content_type(app, authorization, Some("application/json"), body).await
+    }
+
+    async fn post_chat_with_content_type(
+        app: Router,
+        authorization: Option<&str>,
+        content_type: Option<&str>,
+        body: Body,
+    ) -> StatusCode {
+        let mut builder = Request::builder()
             .method("POST")
-            .uri("/v1/chat/completions")
-            .header(CONTENT_TYPE, "application/json")
-            .body(body)
-            .expect("test request should build");
+            .uri("/v1/chat/completions");
+        if let Some(content_type) = content_type {
+            builder = builder.header(CONTENT_TYPE, content_type);
+        }
+        let mut request = builder.body(body).expect("test request should build");
         if let Some(authorization) = authorization {
             request.headers_mut().insert(
                 axum::http::header::AUTHORIZATION,
@@ -153,7 +163,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn malformed_json_and_oversized_request_bodies_are_rejected() {
+    async fn malformed_and_schema_invalid_json_return_bad_request() {
         assert_eq!(
             post_chat(
                 test_router(Some(TEST_TOKEN)),
@@ -164,6 +174,32 @@ mod tests {
             StatusCode::BAD_REQUEST
         );
 
+        assert_eq!(
+            post_chat_with_content_type(
+                test_router(Some(TEST_TOKEN)),
+                Some(TEST_AUTHORIZATION),
+                None,
+                Body::from(
+                    r#"{"model":"default","messages":[{"role":"user","content":"hello"}]}"#,
+                ),
+            )
+            .await,
+            StatusCode::BAD_REQUEST
+        );
+
+        assert_eq!(
+            post_chat(
+                test_router(Some(TEST_TOKEN)),
+                Some(TEST_AUTHORIZATION),
+                Body::from(r#"{"model":17,"messages":[{"role":"user","content":"hello"}]}"#,),
+            )
+            .await,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[tokio::test]
+    async fn oversized_request_body_keeps_payload_too_large_status() {
         assert_eq!(
             post_chat(
                 test_router(Some(TEST_TOKEN)),
