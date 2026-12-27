@@ -22,24 +22,17 @@ impl Config {
         let _ = dotenvy::dotenv();
         let gateway_api_key = env::var("GATEWAY_API_KEY")
             .ok()
-            .map(|key| key.trim().to_owned())
-            .filter(|key| key.len() >= 32 && !key.starts_with("replace-with-"));
-        let openai_api_key = env::var("OPENAI_API_KEY")
-            .ok()
-            .map(|key| key.trim().to_owned())
-            .filter(|key| !key.is_empty());
-        let gemini_api_key = env::var("GEMINI_API_KEY")
-            .ok()
-            .map(|key| key.trim().to_owned())
-            .filter(|key| !key.is_empty());
+            .and_then(normalize_secret)
+            .filter(|key| key.len() >= 32);
+        let openai_api_key = env::var("OPENAI_API_KEY").ok().and_then(normalize_secret);
+        let gemini_api_key = env::var("GEMINI_API_KEY").ok().and_then(normalize_secret);
         let gemini_model = env::var("GEMINI_MODEL")
             .ok()
             .map(|model| model.trim().to_owned())
             .filter(|model| !model.is_empty());
         let anthropic_api_key = env::var("ANTHROPIC_API_KEY")
             .ok()
-            .map(|key| key.trim().to_owned())
-            .filter(|key| !key.is_empty());
+            .and_then(normalize_secret);
         let anthropic_model = env::var("ANTHROPIC_MODEL")
             .ok()
             .map(|model| model.trim().to_owned())
@@ -81,5 +74,46 @@ impl Config {
             anthropic_model,
             max_completion_tokens,
         }
+    }
+}
+
+/// Trims configured credentials and treats example placeholders as absent.
+fn normalize_secret(value: String) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() || value.to_ascii_lowercase().starts_with("replace-with-") {
+        None
+    } else {
+        Some(value.to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_secret;
+
+    #[test]
+    fn rejects_empty_and_example_provider_keys() {
+        for value in [
+            "",
+            "   ",
+            "replace-with-your-openai-api-key",
+            "replace-with-your-gemini-api-key",
+            "replace-with-your-anthropic-api-key",
+        ] {
+            assert_eq!(normalize_secret(value.to_owned()), None, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn placeholder_prefix_check_is_case_insensitive() {
+        assert_eq!(normalize_secret("Replace-With-example".into()), None);
+    }
+
+    #[test]
+    fn trims_and_keeps_configured_credentials() {
+        assert_eq!(
+            normalize_secret("  sk-provider-secret  ".into()),
+            Some("sk-provider-secret".into())
+        );
     }
 }
