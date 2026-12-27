@@ -21,7 +21,7 @@ Install Rust and Cargo, then copy `.env.example` to `.env` and set:
 - `OPENAI_API_KEY` to your OpenAI API key
 - `GATEWAY_API_KEY` to a unique, high-entropy token of at least 32 characters
 
-The gateway-token placeholder is rejected, and the OpenAI placeholder must be replaced with a valid provider key for completions to work. `.env` is ignored by Git; keep real secrets there or in your deployment's secret manager.
+Values beginning with `replace-with-` are treated as unconfigured for the gateway, OpenAI, Gemini, and Anthropic keys. Set a real provider key to enable that route; `.env` is ignored by Git, so keep real secrets there or in your deployment's secret manager.
 
 Start the server:
 
@@ -35,11 +35,11 @@ It listens on `http://127.0.0.1:8080`.
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `OPENAI_API_KEY` | unset | OpenAI credential used for upstream requests |
-| `GATEWAY_API_KEY` | unset | Required bearer token for `/v1/chat/completions` and `/v1/models`; must be at least 32 characters |
+| `OPENAI_API_KEY` | unset | OpenAI credential used for upstream requests; empty values and `replace-with-` placeholders are treated as unset |
+| `GATEWAY_API_KEY` | unset | Required bearer token for `/v1/chat/completions` and `/v1/models`; must be at least 32 characters and cannot use the `replace-with-` placeholder prefix |
 | `OPENAI_MODEL` | `gpt-6-luna` | Upstream model used for all client model aliases |
-| `GEMINI_API_KEY`, `GEMINI_MODEL` | unset | Optional Gemini route, advertised as `gemini/<GEMINI_MODEL>` |
-| `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | unset | Optional Anthropic route, advertised as `anthropic/<ANTHROPIC_MODEL>` |
+| `GEMINI_API_KEY`, `GEMINI_MODEL` | unset | Optional Gemini route, advertised as `gemini/<GEMINI_MODEL>` when both are configured; empty or `replace-with-` keys are treated as unset |
+| `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | unset | Optional Anthropic route, advertised as `anthropic/<ANTHROPIC_MODEL>` when both are configured; empty or `replace-with-` keys are treated as unset |
 | `MAX_COMPLETION_TOKENS` | `4096` | Default and maximum accepted completion token count; valid range is 1 to 128000 |
 | `RUST_LOG` | `info` | Tracing log filter, such as `debug` |
 

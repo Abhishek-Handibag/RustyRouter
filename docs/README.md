@@ -28,15 +28,15 @@ Configuration is loaded from environment variables, with `.env` loaded for local
 
 | Variable | Behavior |
 | --- | --- |
-| `GATEWAY_API_KEY` | Required for protected routes. Values shorter than 32 characters and the example placeholder are treated as unconfigured. |
-| `OPENAI_API_KEY` | Enables the default OpenAI route. |
+| `GATEWAY_API_KEY` | Required for protected routes. Values shorter than 32 characters and values beginning with `replace-with-` are treated as unconfigured. |
+| `OPENAI_API_KEY` | Enables the default OpenAI route when configured; empty values and values beginning with `replace-with-` are treated as unconfigured. |
 | `OPENAI_MODEL` | OpenAI upstream model; defaults to `gpt-6-luna`. |
-| `GEMINI_API_KEY`, `GEMINI_MODEL` | Both must be set to expose a Gemini route. |
-| `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | Both must be set to expose the native Anthropic Messages route. |
+| `GEMINI_API_KEY`, `GEMINI_MODEL` | Both must be set to expose a Gemini route. Empty keys and values beginning with `replace-with-` are treated as unconfigured. |
+| `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | Both must be set to expose the native Anthropic Messages route. Empty keys and values beginning with `replace-with-` are treated as unconfigured. |
 | `MAX_COMPLETION_TOKENS` | Default and maximum output limit, from 1 through 128,000; defaults to 4,096. Invalid values log a warning and use the default. |
 | `RUST_LOG` | Tracing filter; defaults to `info`. |
 
-Provider routes are listed only when their provider key and model are both configured. Provider credentials are server-side; clients send only `GATEWAY_API_KEY`.
+Placeholder prefix matching is case-insensitive. Provider routes are listed only when their provider key and model are both configured; placeholder credentials do not enable or advertise a route. Provider credentials are server-side; clients send only `GATEWAY_API_KEY`.
 
 ## Code layout
 
