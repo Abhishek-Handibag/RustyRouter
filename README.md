@@ -71,6 +71,8 @@ Create a completion:
 curl http://127.0.0.1:8080/v1/chat/completions -H "Authorization: Bearer YOUR_GATEWAY_API_KEY" -H "Content-Type: application/json" -d "{\"model\":\"default\",\"messages\":[{\"role\":\"user\",\"content\":\"Hello!\"}]}"
 ```
 
+Malformed JSON and JSON that does not match the chat request schema return `400 Bad Request`. Request bodies larger than 1 MiB return `413 Payload Too Large`.
+
 The default OpenAI route accepts a client-facing model alias and sends requests to `OPENAI_MODEL`. To select another configured provider, use the exact prefixed model ID returned by `/v1/models`, such as `gemini/gemini-3-flash-preview` or `anthropic/claude-sonnet-4-6`. Gemini uses Google's OpenAI-compatible endpoint. Anthropic uses the native Messages API, with its request and text response translated to the gateway's Chat Completions format. Its SSE events are translated to OpenAI-style chunks. The adapter supports text conversations and selected Anthropic options (`stop`, `metadata`, `thinking`, and `output_config`); tool calls and unsupported OpenAI options return `400`. `temperature` and `top_p` are accepted only when omitted or set to the adapter's Anthropic defaults. The legacy `max_tokens` option is normalized to the gateway's output-token limit.
 
 See Anthropic's [Messages API reference](https://platform.claude.com/docs/en/api/messages/create) and [streaming event documentation](https://platform.claude.com/docs/en/build-with-claude/streaming) for provider behavior and event details.

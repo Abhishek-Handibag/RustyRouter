@@ -12,6 +12,7 @@ RustyRouter is an OpenAI-style LLM gateway implemented with Rust, Axum, and Toki
 - `GET /v1/models` requires a gateway bearer token and lists configured providers that have both a model and provider key.
 - `GET /v1/models/{model_id}` requires a gateway bearer token and returns one advertised model or a generic `404`. URL-encode `/` in provider-prefixed model IDs.
 - `POST /v1/chat/completions` requires a gateway bearer token. It supports buffered JSON and streamed server-sent event responses.
+- Malformed JSON, JSON schema/type failures, and unsupported request content types return `400`; requests over the 1 MiB body limit return `413`.
 - Successful chat responses include an `x-request-id` header. Usage is normalized to `prompt_tokens`, `completion_tokens`, and `total_tokens`; records are written to `info` tracing logs with request ID, provider, and configured model, without prompt or completion content.
 - For streamed requests, set `stream_options.include_usage` to `true` to receive the final usage chunk. The gateway requests usage from compatible providers for metering and removes usage fields from the client stream unless this option is enabled.
 - Swagger UI is served at `/swagger-ui`; the generated OpenAPI document is at `/api-doc/openapi.json`. Both are public. The protected operations in Swagger declare bearer authentication.
