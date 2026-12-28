@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 use crate::{models::CompletionUsage, providers::ProviderStream};
 
 static REQUEST_SEQUENCE: AtomicU64 = AtomicU64::new(1);
-const MAX_BUFFERED_SSE_FRAME_BYTES: usize = 1024 * 1024;
+/// Maximum SSE frame size the meter will buffer before forwarding it.
+const MAX_SSE_FRAME_BYTES: usize = 1024 * 1024;
 
 pub fn new_request_id() -> String {
     let mut random_bytes = [0_u8; 16];
@@ -99,6 +100,10 @@ pub fn meter_stream(
             pending.extend_from_slice(&chunk);
 
             while let Some(frame_length) = find_sse_frame(&pending) {
+                if frame_length > MAX_SSE_FRAME_BYTES {
+                    log_completion_usage(&request_id, provider, &model, usage, false);
+                    Err(oversized_sse_frame_error())?;
+                }
                 let frame = pending.drain(..frame_length).collect::<Vec<_>>();
                 let metadata = inspect_sse_frame(&frame);
                 if let Some(id) = metadata.id.as_ref() {
@@ -137,8 +142,9 @@ pub fn meter_stream(
                 }
             }
 
-            if pending.len() > MAX_BUFFERED_SSE_FRAME_BYTES {
-                yield Bytes::from(std::mem::take(&mut pending));
+            if pending.len() > MAX_SSE_FRAME_BYTES {
+                log_completion_usage(&request_id, provider, &model, usage, false);
+                Err(oversized_sse_frame_error())?;
             }
         }
 
@@ -189,6 +195,13 @@ pub fn meter_stream(
         }
     };
     Box::pin(metered)
+}
+
+fn oversized_sse_frame_error() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        "upstream SSE frame exceeds the 1 MiB limit",
+    )
 }
 
 fn completion_usage_from_value(value: &Value) -> Option<CompletionUsage> {
@@ -355,12 +368,16 @@ mod tests {
 
     use crate::providers::ProviderStream;
 
-    use super::{meter_stream, normalize_completion_usage};
+    use super::{MAX_SSE_FRAME_BYTES, meter_stream, normalize_completion_usage};
 
     fn source_stream(input: &str) -> ProviderStream {
+        source_stream_with_chunk_size(input, 7)
+    }
+
+    fn source_stream_with_chunk_size(input: &str, chunk_size: usize) -> ProviderStream {
         let chunks = input
             .as_bytes()
-            .chunks(7)
+            .chunks(chunk_size)
             .map(Bytes::copy_from_slice)
             .map(Ok::<_, io::Error>)
             .collect::<Vec<_>>();
@@ -373,6 +390,21 @@ mod tests {
             output.extend_from_slice(&chunk.expect("test stream should not fail"));
         }
         String::from_utf8(output).expect("SSE output should be UTF-8")
+    }
+
+    async fn collect_result(mut stream: ProviderStream) -> (Vec<u8>, Option<io::ErrorKind>) {
+        let mut output = Vec::new();
+        let mut error = None;
+        while let Some(item) = stream.next().await {
+            match item {
+                Ok(chunk) => output.extend_from_slice(&chunk),
+                Err(stream_error) => {
+                    error = Some(stream_error.kind());
+                    break;
+                }
+            }
+        }
+        (output, error)
     }
 
     #[test]
@@ -468,5 +500,47 @@ mod tests {
 
         assert_eq!(usage_chunks.len(), 1);
         assert_eq!(usage_chunks[0]["usage"]["completion_tokens"], 2);
+    }
+
+    #[tokio::test]
+    async fn oversized_complete_sse_frame_errors_without_forwarding_partial_frame() {
+        let content = "x".repeat(MAX_SSE_FRAME_BYTES);
+        let data = json!({
+            "id": "chatcmpl-large",
+            "model": "gpt-test",
+            "choices": [{"index": 0, "delta": {"content": content}, "finish_reason": null}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+        });
+        let input = format!("data: {}\n\n", data);
+        assert!(input.len() > MAX_SSE_FRAME_BYTES);
+
+        let (output, error) = collect_result(meter_stream(
+            source_stream_with_chunk_size(&input, input.len()),
+            "req-test".to_owned(),
+            "openai",
+            "gpt-test".to_owned(),
+            true,
+        ))
+        .await;
+
+        assert!(output.is_empty());
+        assert_eq!(error, Some(io::ErrorKind::InvalidData));
+    }
+
+    #[tokio::test]
+    async fn oversized_unterminated_sse_frame_errors_without_raw_passthrough() {
+        let input = format!("data: {}", "x".repeat(MAX_SSE_FRAME_BYTES + 1));
+
+        let (output, error) = collect_result(meter_stream(
+            source_stream_with_chunk_size(&input, 32 * 1024),
+            "req-test".to_owned(),
+            "openai",
+            "gpt-test".to_owned(),
+            false,
+        ))
+        .await;
+
+        assert!(output.is_empty());
+        assert_eq!(error, Some(io::ErrorKind::InvalidData));
     }
 }
