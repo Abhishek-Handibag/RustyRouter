@@ -4,7 +4,10 @@ use eventsource_stream::Eventsource;
 use futures_util::StreamExt;
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
-use std::io;
+use std::{
+    io,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use crate::{
     errors::ApiError,
@@ -232,6 +235,7 @@ impl AnthropicProvider {
 struct AnthropicStreamTranslator {
     model: String,
     completion_id: Option<String>,
+    created: u64,
     prompt_tokens: u64,
     completion_tokens: u64,
 }
@@ -241,6 +245,7 @@ impl AnthropicStreamTranslator {
         Self {
             model,
             completion_id: None,
+            created: unix_timestamp(),
             prompt_tokens: 0,
             completion_tokens: 0,
         }
@@ -255,16 +260,12 @@ impl AnthropicStreamTranslator {
                     .get("usage")
                     .and_then(anthropic_total_input_tokens)
                     .unwrap_or(0);
-                let provider_id = message
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown");
-                let id = format!("chatcmpl-{provider_id}");
+                let id = normalize_completion_id(message.get("id").and_then(Value::as_str));
                 self.completion_id = Some(id.clone());
                 let chunk = json!({
                     "id": id,
                     "object": "chat.completion.chunk",
-                    "created": 0,
+                    "created": self.created,
                     "model": message.get("model").and_then(Value::as_str).unwrap_or(&self.model),
                     "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": null}]
                 });
@@ -280,7 +281,7 @@ impl AnthropicStreamTranslator {
                 let chunk = json!({
                     "id": completion_id,
                     "object": "chat.completion.chunk",
-                    "created": 0,
+                    "created": self.created,
                     "model": self.model,
                     "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": null}]
                 });
@@ -296,14 +297,14 @@ impl AnthropicStreamTranslator {
                 let finish_chunk = json!({
                     "id": completion_id,
                     "object": "chat.completion.chunk",
-                    "created": 0,
+                    "created": self.created,
                     "model": self.model,
                     "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}]
                 });
                 let usage_chunk = json!({
                     "id": completion_id,
                     "object": "chat.completion.chunk",
-                    "created": 0,
+                    "created": self.created,
                     "model": self.model,
                     "choices": [],
                     "usage": {
@@ -343,9 +344,9 @@ fn to_openai_completion(response: Value, configured_model: &str) -> Result<Value
     });
 
     let mut completion = json!({
-        "id": response.get("id").and_then(Value::as_str).unwrap_or("chatcmpl-anthropic"),
+        "id": normalize_completion_id(response.get("id").and_then(Value::as_str)),
         "object": "chat.completion",
-        "created": 0,
+        "created": unix_timestamp(),
         "model": response.get("model").and_then(Value::as_str).unwrap_or(configured_model),
         "choices": [{
             "index": 0,
@@ -357,6 +358,24 @@ fn to_openai_completion(response: Value, configured_model: &str) -> Result<Value
         completion["usage"] = usage;
     }
     Ok(completion)
+}
+
+fn normalize_completion_id(provider_id: Option<&str>) -> String {
+    let provider_id = provider_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .unwrap_or("anthropic");
+    match provider_id.strip_prefix("chatcmpl-") {
+        Some(_) => provider_id.to_owned(),
+        None => format!("chatcmpl-{provider_id}"),
+    }
+}
+
+fn unix_timestamp() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 fn anthropic_total_input_tokens(usage: &Value) -> Option<u64> {
@@ -408,7 +427,9 @@ mod tests {
 
     use crate::models::ChatCompletionRequest;
 
-    use super::{AnthropicProvider, AnthropicStreamTranslator, to_openai_completion};
+    use super::{
+        AnthropicProvider, AnthropicStreamTranslator, normalize_completion_id, to_openai_completion,
+    };
 
     fn provider() -> AnthropicProvider {
         AnthropicProvider::new(
@@ -524,6 +545,12 @@ mod tests {
         ));
 
         assert_eq!(response["choices"][0]["message"]["content"], "hello");
+        assert_eq!(response["id"], "chatcmpl-msg_test");
+        assert!(
+            response["created"]
+                .as_u64()
+                .is_some_and(|created| created > 0)
+        );
         assert_eq!(response["choices"][0]["finish_reason"], "length");
         assert_eq!(response["usage"]["prompt_tokens"], 30);
         assert_eq!(response["usage"]["completion_tokens"], 7);
@@ -537,6 +564,19 @@ mod tests {
             "claude-configured",
         ));
         assert!(response.get("usage").is_none());
+    }
+
+    #[test]
+    fn completion_ids_are_prefixed_once_and_have_a_consistent_fallback() {
+        assert_eq!(
+            normalize_completion_id(Some("msg_test")),
+            "chatcmpl-msg_test"
+        );
+        assert_eq!(
+            normalize_completion_id(Some("chatcmpl-msg_test")),
+            "chatcmpl-msg_test"
+        );
+        assert_eq!(normalize_completion_id(None), "chatcmpl-anthropic");
     }
 
     #[test]
@@ -563,6 +603,10 @@ mod tests {
             event_data(&start[0])["choices"][0]["delta"]["role"],
             "assistant"
         );
+        let completion_id = event_data(&start[0])["id"].clone();
+        let created = event_data(&start[0])["created"].clone();
+        assert_eq!(completion_id, "chatcmpl-msg_test");
+        assert!(created.as_u64().is_some_and(|created| created > 0));
 
         let text = translator
             .handle(
@@ -574,6 +618,8 @@ mod tests {
             event_data(&text[0])["choices"][0]["delta"]["content"],
             "hello"
         );
+        assert_eq!(event_data(&text[0])["id"], completion_id);
+        assert_eq!(event_data(&text[0])["created"], created);
 
         let finish = translator
             .handle(
@@ -586,7 +632,11 @@ mod tests {
             event_data(&finish[0])["choices"][0]["finish_reason"],
             "stop"
         );
+        assert_eq!(event_data(&finish[0])["id"], completion_id);
+        assert_eq!(event_data(&finish[0])["created"], created);
         let usage = event_data(&finish[1]);
+        assert_eq!(usage["id"], completion_id);
+        assert_eq!(usage["created"], created);
         assert_eq!(usage["choices"], json!([]));
         assert_eq!(usage["usage"]["prompt_tokens"], 30);
         assert_eq!(usage["usage"]["completion_tokens"], 7);
