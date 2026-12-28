@@ -77,6 +77,8 @@ The default OpenAI route accepts a client-facing model alias and sends requests 
 
 See Anthropic's [Messages API reference](https://platform.claude.com/docs/en/api/messages/create) and [streaming event documentation](https://platform.claude.com/docs/en/build-with-claude/streaming) for provider behavior and event details.
 
+Anthropic response IDs use the `chatcmpl-` prefix, and `created` uses Unix time in seconds for both buffered and streamed responses.
+
 Successful chat responses include an `x-request-id` header. Token usage is returned when the provider supplies it and is logged with the request ID, provider, and model; prompts, completions, and credentials are never included in usage logs. For streamed requests, set `stream_options.include_usage` to `true` to receive a final usage chunk. Usage records are not persisted and cost estimation is not implemented.
 
 For streaming, set `stream` to `true` and use `curl -N` to disable client-side output buffering:
