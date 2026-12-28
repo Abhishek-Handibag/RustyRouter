@@ -52,6 +52,8 @@ The default OpenAI route accepts the client's `model` field as an alias and send
 
 Successful chat responses include an `x-request-id` header that also appears in token usage logs. Non-streaming responses return normalized `prompt_tokens`, `completion_tokens`, and `total_tokens` when the provider supplies them. For streams, add `"stream_options":{"include_usage":true}` to receive the final usage chunk. Usage logs contain only the request ID, provider, configured model, token counts, and stream completion state; usage data is not persisted.
 
+Each complete SSE frame is buffered for metering up to 1 MiB. A larger frame terminates the stream with an error instead of forwarding a partial frame.
+
 For example, send a chat request with `model` set to any client-facing alias:
 
 ```text

@@ -81,6 +81,8 @@ Anthropic response IDs use the `chatcmpl-` prefix, and `created` uses Unix time 
 
 Successful chat responses include an `x-request-id` header. Token usage is returned when the provider supplies it and is logged with the request ID, provider, and model; prompts, completions, and credentials are never included in usage logs. For streamed requests, set `stream_options.include_usage` to `true` to receive a final usage chunk. Usage records are not persisted and cost estimation is not implemented.
 
+The gateway buffers each complete SSE frame for usage metering, up to 1 MiB per frame. If a frame exceeds that limit, the stream ends with an error and the partial frame is not forwarded.
+
 For streaming, set `stream` to `true` and use `curl -N` to disable client-side output buffering:
 
 ```text
