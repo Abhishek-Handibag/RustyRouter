@@ -28,7 +28,11 @@ From the repository root, start the server:
 cargo run
 ```
 
-Cargo installs the dependencies, builds the application, and starts the server on:
+Cargo installs the dependencies, builds the application, and starts the server on the default address shown below. Set HOST and PORT in .env to change the listener. The defaults are 127.0.0.1 and 8080; containers that need to accept external traffic usually set HOST=0.0.0.0. Invalid host or port values stop startup.
+
+Upstream connection and total request timeouts are configurable with UPSTREAM_CONNECT_TIMEOUT_SECONDS (default 10, valid range 1 to 300) and UPSTREAM_REQUEST_TIMEOUT_SECONDS (default 90, valid range 1 to 3600). Request body, buffered upstream response, and individual SSE frame limits can be set with MAX_REQUEST_BODY_BYTES (default 1 MiB, maximum 16 MiB), MAX_UPSTREAM_RESPONSE_BYTES (default 16 MiB, maximum 64 MiB), and MAX_SSE_FRAME_BYTES (default 1 MiB, maximum 16 MiB). Values must be greater than zero; invalid numeric values log a warning and use their defaults.
+
+Startup logs show the effective listener, configured provider state, and operational limits without printing credentials. Ctrl+C triggers graceful shutdown; Unix deployments also handle SIGTERM.
 
 ```text
 http://127.0.0.1:8080
@@ -52,7 +56,7 @@ The default OpenAI route accepts the client's `model` field as an alias and send
 
 Successful chat responses include an `x-request-id` header that also appears in token usage logs. Non-streaming responses return normalized `prompt_tokens`, `completion_tokens`, and `total_tokens` when the provider supplies them. For streams, add `"stream_options":{"include_usage":true}` to receive the final usage chunk. Usage logs contain only the request ID, provider, configured model, token counts, and stream completion state; usage data is not persisted.
 
-Each complete SSE frame is buffered for metering up to 1 MiB. A larger frame terminates the stream with an error instead of forwarding a partial frame.
+Each complete SSE frame is buffered for metering up to 1 MiB by default; MAX_SSE_FRAME_BYTES changes that limit. A larger frame terminates the stream with an error instead of forwarding a partial frame.
 
 For example, send a chat request with `model` set to any client-facing alias:
 

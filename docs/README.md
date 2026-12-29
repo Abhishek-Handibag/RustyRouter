@@ -12,7 +12,7 @@ RustyRouter is an OpenAI-style LLM gateway implemented with Rust, Axum, and Toki
 - `GET /v1/models` requires a gateway bearer token and lists configured providers that have both a model and provider key.
 - `GET /v1/models/{model_id}` requires a gateway bearer token and returns one advertised model or a generic `404`. URL-encode `/` in provider-prefixed model IDs.
 - `POST /v1/chat/completions` requires a gateway bearer token. It supports buffered JSON and streamed server-sent event responses.
-- Malformed JSON, JSON schema/type failures, and unsupported request content types return `400`; requests over the 1 MiB body limit return `413`.
+- Malformed JSON, JSON schema/type failures, and unsupported request content types return `400`; requests over the configured body limit (1 MiB by default) return `413`.
 - Successful chat responses include an `x-request-id` header. Usage is normalized to `prompt_tokens`, `completion_tokens`, and `total_tokens`; records are written to `info` tracing logs with request ID, provider, and configured model, without prompt or completion content.
 - For streamed requests, set `stream_options.include_usage` to `true` to receive the final usage chunk. The gateway requests usage from compatible providers for metering and removes usage fields from the client stream unless this option is enabled.
 - Swagger UI is served at `/swagger-ui`; the generated OpenAPI document is at `/api-doc/openapi.json`. Both are public. The protected operations in Swagger declare bearer authentication.
@@ -30,6 +30,9 @@ Configuration is loaded from environment variables, with `.env` loaded for local
 
 | Variable | Behavior |
 | --- | --- |
+| HOST, PORT | Listener host and port; default to 127.0.0.1 and 8080. Invalid or empty listener values fail startup. |
+| UPSTREAM_CONNECT_TIMEOUT_SECONDS, UPSTREAM_REQUEST_TIMEOUT_SECONDS | Upstream connect and total request timeouts; default to 10 and 90 seconds, with maximums of 300 and 3,600 seconds. Invalid values log a warning and use defaults. |
+| MAX_REQUEST_BODY_BYTES, MAX_UPSTREAM_RESPONSE_BYTES, MAX_SSE_FRAME_BYTES | Request, buffered upstream response, and individual SSE frame limits. Defaults are 1 MiB, 16 MiB, and 1 MiB; maximums are 16 MiB, 64 MiB, and 16 MiB. Invalid values log a warning and use defaults. |
 | `GATEWAY_API_KEY` | Required for protected routes. Values shorter than 32 characters and values beginning with `replace-with-` are treated as unconfigured. |
 | `OPENAI_API_KEY` | Enables the default OpenAI route when configured; empty values and values beginning with `replace-with-` are treated as unconfigured. |
 | `OPENAI_MODEL` | OpenAI upstream model; defaults to `gpt-6-luna`. |
@@ -68,14 +71,16 @@ Keep `main.rs` focused on startup. Route assembly belongs in `app.rs`; handlers 
 - Provider errors are mapped to generic gateway errors. Logs may include the provider name and upstream status, but not the upstream body or request content.
 - Usage logs include only the generated request ID, provider, configured model, token counts, usage availability, and stream completion state. They never include prompts, completions, credentials, or client-provided request IDs.
 - Anthropic `metadata.user_id` must be an opaque, non-identifying value; do not send names, email addresses, phone numbers, or other personal information in this field.
-- The HTTP client uses a 10-second connection timeout and a 90-second request timeout. Buffered upstream responses are capped at 16 MiB. SSE frames are buffered for metering up to 1 MiB each; an oversized frame terminates the stream with an error instead of being forwarded as a partial frame.
-- Requests are capped at 1 MiB. Current chat validation limits requests to 100 messages and 32,000 bytes per text message.
+- The HTTP client uses configurable connection and total request timeouts, defaulting to 10 and 90 seconds. Buffered upstream responses default to a 16 MiB cap. SSE frames are buffered for metering up to the configured limit, defaulting to 1 MiB each; an oversized frame terminates the stream with an error instead of being forwarded as a partial frame.
+- Requests default to a 1 MiB body cap. Current chat validation limits requests to 100 messages and 32,000 bytes per text message.
 - `MAX_COMPLETION_TOKENS` is applied to both normal and streaming requests. It controls requested output tokens; it is not a request-rate or total-spend limit.
 - When adding provider support, confirm each provider's authentication, request fields, error behavior, streaming format, and limits. Do not assume every OpenAI-compatible endpoint implements every option identically. Document provider-specific limitations.
 - The Anthropic adapter uses a fixed `anthropic-version` header and a fixed API endpoint. It exposes text-only content through the gateway's current string-content schema and ignores non-text response blocks. Tool calls are not implemented.
 - Do not introduce retries for a request after streamed content has reached the client. Any future retry or fallback policy must account for duplicate billing and partial responses.
 
 ## Change practices
+
+Startup diagnostics report the effective listener, boolean provider configuration state, completion-token ceiling, timeouts, and size limits; they never print credential values.
 
 1. Read this guide and the relevant source modules before editing.
 2. Keep each feature in the module responsible for it. Avoid growing `main.rs` or adding provider logic to HTTP handlers.
@@ -89,6 +94,8 @@ Keep `main.rs` focused on startup. Route assembly belongs in `app.rs`; handlers 
 ## Automated tests
 
 Run `cargo test` before considering a behavior change complete. Tests stay local and do not call provider APIs. Current coverage includes bearer authentication, malformed requests and token limits, configured provider aliases, Anthropic request/response and SSE translation, split SSE frames and usage filtering, and request/response size boundaries.
+
+Runtime configuration tests cover port and byte-limit validation, and the HTTP tests confirm that the configured request-body limit is applied.
 
 ## Known limitations and future work
 

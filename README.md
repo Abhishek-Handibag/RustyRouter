@@ -10,6 +10,7 @@ RustyRouter is an OpenAI-style LLM gateway built with Rust, Axum, and Tokio. It 
 - Bearer token authentication for gateway API routes
 - Configurable completion-token default and maximum
 - Swagger UI and generated OpenAPI document
+- Configurable listener, graceful shutdown, upstream timeouts, and bounded body/frame limits
 - Request validation, bounded request and buffered response sizes, and sanitized provider errors
 - Normalized token usage, request IDs, and privacy-safe usage logs
 - Automated tests for authentication, request validation, provider routing, translation, streaming, and size limits
@@ -35,6 +36,12 @@ It listens on `http://127.0.0.1:8080`.
 
 | Variable | Default | Description |
 | --- | --- | --- |
+| HOST, PORT | 127.0.0.1, 8080 | Listener host and port. PORT must be from 1 through 65535; invalid listener settings stop startup. |
+| UPSTREAM_CONNECT_TIMEOUT_SECONDS | 10 | Upstream connection timeout in seconds; valid range is 1 to 300 |
+| UPSTREAM_REQUEST_TIMEOUT_SECONDS | 90 | Total upstream request timeout in seconds; valid range is 1 to 3600 |
+| MAX_REQUEST_BODY_BYTES | 1048576 | Maximum client request body; valid range is 1 to 16777216 bytes |
+| MAX_UPSTREAM_RESPONSE_BYTES | 16777216 | Maximum buffered upstream response; valid range is 1 to 67108864 bytes |
+| MAX_SSE_FRAME_BYTES | 1048576 | Maximum individual SSE frame buffered for metering; valid range is 1 to 16777216 bytes |
 | `OPENAI_API_KEY` | unset | OpenAI credential used for upstream requests; empty values and `replace-with-` placeholders are treated as unset |
 | `GATEWAY_API_KEY` | unset | Required bearer token for `/v1/chat/completions` and `/v1/models`; must be at least 32 characters and cannot use the `replace-with-` placeholder prefix |
 | `OPENAI_MODEL` | `gpt-6-luna` | Upstream model used for all client model aliases |
@@ -44,6 +51,8 @@ It listens on `http://127.0.0.1:8080`.
 | `RUST_LOG` | `info` | Tracing log filter, such as `debug` |
 
 If `MAX_COMPLETION_TOKENS` is invalid, the gateway logs a warning and uses `4096`. The gateway adds the configured maximum to requests that omit both `max_completion_tokens` and `max_tokens`. Requests above the configured maximum are rejected with `400`.
+
+Invalid numeric settings log a warning and use their defaults. The startup log reports the effective bind address, provider configuration state, completion-token ceiling, timeouts, and size limits without logging credentials. On Unix, the server handles both Ctrl+C and SIGTERM with graceful shutdown; Ctrl+C is supported on other platforms. Set HOST to 0.0.0.0 when the service needs to accept connections from outside its local interface, such as in a container.
 
 ## API
 
@@ -71,7 +80,7 @@ Create a completion:
 curl http://127.0.0.1:8080/v1/chat/completions -H "Authorization: Bearer YOUR_GATEWAY_API_KEY" -H "Content-Type: application/json" -d "{\"model\":\"default\",\"messages\":[{\"role\":\"user\",\"content\":\"Hello!\"}]}"
 ```
 
-Malformed JSON and JSON that does not match the chat request schema return `400 Bad Request`. Request bodies larger than 1 MiB return `413 Payload Too Large`.
+Malformed JSON and JSON that does not match the chat request schema return `400 Bad Request`. Request bodies above the configured limit return `413 Payload Too Large` (1 MiB by default).
 
 The default OpenAI route accepts a client-facing model alias and sends requests to `OPENAI_MODEL`. To select another configured provider, use the exact prefixed model ID returned by `/v1/models`, such as `gemini/gemini-3-flash-preview` or `anthropic/claude-sonnet-4-6`. Gemini uses Google's OpenAI-compatible endpoint. Anthropic uses the native Messages API, with its request and text response translated to the gateway's Chat Completions format. Its SSE events are translated to OpenAI-style chunks. The adapter supports text conversations and selected Anthropic options (`stop`, `metadata`, `thinking`, and `output_config`); tool calls and unsupported OpenAI options return `400`. `temperature` and `top_p` are accepted only when omitted or set to the adapter's Anthropic defaults. The legacy `max_tokens` option is normalized to the gateway's output-token limit.
 
@@ -81,7 +90,7 @@ Anthropic response IDs use the `chatcmpl-` prefix, and `created` uses Unix time 
 
 Successful chat responses include an `x-request-id` header. Token usage is returned when the provider supplies it and is logged with the request ID, provider, and model; prompts, completions, and credentials are never included in usage logs. For streamed requests, set `stream_options.include_usage` to `true` to receive a final usage chunk. Usage records are not persisted and cost estimation is not implemented.
 
-The gateway buffers each complete SSE frame for usage metering, up to 1 MiB per frame. If a frame exceeds that limit, the stream ends with an error and the partial frame is not forwarded.
+The gateway buffers each complete SSE frame for usage metering, up to 1 MiB per frame by default. Set MAX_SSE_FRAME_BYTES to change the limit. If a frame exceeds it, the stream ends with an error and the partial frame is not forwarded.
 
 For streaming, set `stream` to `true` and use `curl -N` to disable client-side output buffering:
 
