@@ -18,7 +18,6 @@ use crate::{
 
 const MESSAGES_URL: &str = "https://api.anthropic.com/v1/messages";
 const ANTHROPIC_VERSION: &str = "2026-10-21";
-const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct AnthropicProvider {
@@ -26,6 +25,7 @@ pub struct AnthropicProvider {
     api_key: Option<String>,
     model: String,
     max_completion_tokens: u32,
+    max_response_bytes: usize,
 }
 
 impl AnthropicProvider {
@@ -34,12 +34,14 @@ impl AnthropicProvider {
         api_key: Option<String>,
         model: String,
         max_completion_tokens: u32,
+        max_response_bytes: usize,
     ) -> Self {
         Self {
             client,
             api_key,
             model,
             max_completion_tokens,
+            max_response_bytes,
         }
     }
 
@@ -56,13 +58,13 @@ impl AnthropicProvider {
         request: &ChatCompletionRequest,
     ) -> Result<Value, ApiError> {
         let mut response = self.send(request, false).await?;
-        if declared_size_exceeds(response.content_length(), MAX_RESPONSE_BYTES) {
+        if declared_size_exceeds(response.content_length(), self.max_response_bytes) {
             return Err(ApiError::upstream_error());
         }
 
         let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(map_transport_error)? {
-            if would_exceed_limit(body.len(), chunk.len(), MAX_RESPONSE_BYTES) {
+            if would_exceed_limit(body.len(), chunk.len(), self.max_response_bytes) {
                 return Err(ApiError::upstream_error());
             }
             body.extend_from_slice(&chunk);
@@ -437,6 +439,7 @@ mod tests {
             Some("test-key".to_owned()),
             "claude-test".to_owned(),
             4096,
+            16 * 1024 * 1024,
         )
     }
 

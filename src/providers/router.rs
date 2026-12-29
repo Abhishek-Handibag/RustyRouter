@@ -1,7 +1,7 @@
 use futures_util::TryStreamExt;
 use reqwest::{Client, StatusCode};
 use serde_json::Value;
-use std::{io, time::Duration};
+use std::io;
 
 use crate::{
     config::Config,
@@ -15,8 +15,6 @@ use crate::{
 const OPENAI_CHAT_COMPLETIONS_URL: &str = "https://api.openai.com/v1/chat/completions";
 const GEMINI_CHAT_COMPLETIONS_URL: &str =
     "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
-const MAX_UPSTREAM_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
-
 #[derive(Clone)]
 pub struct ProviderRouter {
     client: Client,
@@ -24,6 +22,8 @@ pub struct ProviderRouter {
     gemini: Option<ProviderConfig>,
     anthropic: Option<AnthropicProvider>,
     max_completion_tokens: u32,
+    max_upstream_response_bytes: usize,
+    max_sse_frame_bytes: usize,
 }
 
 #[derive(Clone)]
@@ -41,9 +41,10 @@ enum SelectedProvider<'a> {
 
 impl ProviderRouter {
     pub fn new(config: Config) -> Result<Self, reqwest::Error> {
+        let runtime = config.runtime.clone();
         let client = Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(90))
+            .connect_timeout(runtime.upstream_connect_timeout)
+            .timeout(runtime.upstream_request_timeout)
             .build()?;
         let anthropic = config.anthropic_model.map(|model| {
             AnthropicProvider::new(
@@ -51,6 +52,7 @@ impl ProviderRouter {
                 config.anthropic_api_key,
                 model,
                 config.max_completion_tokens,
+                runtime.max_upstream_response_bytes,
             )
         });
 
@@ -70,6 +72,8 @@ impl ProviderRouter {
             }),
             anthropic,
             max_completion_tokens: config.max_completion_tokens,
+            max_upstream_response_bytes: runtime.max_upstream_response_bytes,
+            max_sse_frame_bytes: runtime.max_sse_frame_bytes,
         })
     }
 
@@ -103,13 +107,17 @@ impl ProviderRouter {
         let (provider_name, model, mut response) = match self.select_provider(&request.model)? {
             SelectedProvider::Compatible(provider) => {
                 let mut response = self.send_compatible(request, provider, false).await?;
-                if declared_size_exceeds(response.content_length(), MAX_UPSTREAM_RESPONSE_BYTES) {
+                if declared_size_exceeds(
+                    response.content_length(),
+                    self.max_upstream_response_bytes,
+                ) {
                     return Err(ApiError::upstream_error());
                 }
 
                 let mut body = Vec::new();
                 while let Some(chunk) = response.chunk().await.map_err(map_transport_error)? {
-                    if would_exceed_limit(body.len(), chunk.len(), MAX_UPSTREAM_RESPONSE_BYTES) {
+                    if would_exceed_limit(body.len(), chunk.len(), self.max_upstream_response_bytes)
+                    {
                         return Err(ApiError::upstream_error());
                     }
                     body.extend_from_slice(&chunk);
@@ -157,6 +165,7 @@ impl ProviderRouter {
             provider_name,
             model,
             request.include_stream_usage(),
+            self.max_sse_frame_bytes,
         ))
     }
 
@@ -272,12 +281,13 @@ fn map_transport_error(error: reqwest::Error) -> ApiError {
 mod tests {
     use axum::{http::StatusCode, response::IntoResponse};
 
-    use crate::config::Config;
+    use crate::config::{Config, RuntimeConfig};
 
     use super::{ProviderRouter, SelectedProvider};
 
     fn configured_router() -> ProviderRouter {
         ProviderRouter::new(Config {
+            runtime: RuntimeConfig::default(),
             gateway_api_key: None,
             openai_api_key: Some("openai-test-key".to_owned()),
             openai_model: "gpt-test".to_owned(),
@@ -361,6 +371,7 @@ mod tests {
     #[test]
     fn unavailable_provider_prefix_returns_service_unavailable() {
         let router = ProviderRouter::new(Config {
+            runtime: RuntimeConfig::default(),
             gateway_api_key: None,
             openai_api_key: None,
             openai_model: "gpt-test".to_owned(),
