@@ -25,7 +25,7 @@ use axum::{
         )),
         (status = 400, description = "Invalid request", body = crate::errors::ErrorEnvelope),
         (status = 401, description = "Missing or invalid bearer token", body = crate::errors::ErrorEnvelope),
-        (status = 413, description = "Request body exceeds 1 MiB"),
+        (status = 413, description = "Request body exceeds the configured limit (1 MiB by default)"),
         (status = 502, description = "Upstream provider error"),
         (status = 503, description = "Gateway authentication or provider is not configured, or provider is rate limited"),
         (status = 504, description = "Upstream provider timeout")

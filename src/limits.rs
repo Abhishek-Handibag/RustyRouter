@@ -1,4 +1,9 @@
-pub const MAX_REQUEST_BODY_BYTES: usize = 1024 * 1024;
+pub const DEFAULT_REQUEST_BODY_LIMIT_BYTES: usize = 1024 * 1024;
+pub const MAX_REQUEST_BODY_LIMIT_BYTES: usize = 16 * 1024 * 1024;
+pub const DEFAULT_UPSTREAM_RESPONSE_LIMIT_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_UPSTREAM_RESPONSE_LIMIT_BYTES: usize = 64 * 1024 * 1024;
+pub const DEFAULT_SSE_FRAME_LIMIT_BYTES: usize = 1024 * 1024;
+pub const MAX_SSE_FRAME_LIMIT_BYTES: usize = 16 * 1024 * 1024;
 
 pub fn declared_size_exceeds(content_length: Option<u64>, limit: usize) -> bool {
     content_length.is_some_and(|length| length > limit as u64)

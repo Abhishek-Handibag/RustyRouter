@@ -10,8 +10,6 @@ use serde_json::{Value, json};
 use crate::{models::CompletionUsage, providers::ProviderStream};
 
 static REQUEST_SEQUENCE: AtomicU64 = AtomicU64::new(1);
-/// Maximum SSE frame size the meter will buffer before forwarding it.
-const MAX_SSE_FRAME_BYTES: usize = 1024 * 1024;
 
 pub fn new_request_id() -> String {
     let mut random_bytes = [0_u8; 16];
@@ -78,6 +76,7 @@ pub fn meter_stream(
     provider: &'static str,
     model: String,
     expose_usage: bool,
+    max_sse_frame_bytes: usize,
 ) -> ProviderStream {
     let metered = try_stream! {
         let mut upstream = stream;
@@ -100,7 +99,7 @@ pub fn meter_stream(
             pending.extend_from_slice(&chunk);
 
             while let Some(frame_length) = find_sse_frame(&pending) {
-                if frame_length > MAX_SSE_FRAME_BYTES {
+                if frame_length > max_sse_frame_bytes {
                     log_completion_usage(&request_id, provider, &model, usage, false);
                     Err(oversized_sse_frame_error())?;
                 }
@@ -142,7 +141,7 @@ pub fn meter_stream(
                 }
             }
 
-            if pending.len() > MAX_SSE_FRAME_BYTES {
+            if pending.len() > max_sse_frame_bytes {
                 log_completion_usage(&request_id, provider, &model, usage, false);
                 Err(oversized_sse_frame_error())?;
             }
@@ -200,7 +199,7 @@ pub fn meter_stream(
 fn oversized_sse_frame_error() -> std::io::Error {
     std::io::Error::new(
         std::io::ErrorKind::InvalidData,
-        "upstream SSE frame exceeds the 1 MiB limit",
+        "upstream SSE frame exceeds the configured limit",
     )
 }
 
@@ -366,9 +365,10 @@ mod tests {
     use futures_util::{StreamExt, stream};
     use serde_json::{Value, json};
 
+    use crate::limits::DEFAULT_SSE_FRAME_LIMIT_BYTES;
     use crate::providers::ProviderStream;
 
-    use super::{MAX_SSE_FRAME_BYTES, meter_stream, normalize_completion_usage};
+    use super::{meter_stream, normalize_completion_usage};
 
     fn source_stream(input: &str) -> ProviderStream {
         source_stream_with_chunk_size(input, 7)
@@ -439,6 +439,7 @@ mod tests {
             "openai",
             "gpt-test".to_owned(),
             true,
+            DEFAULT_SSE_FRAME_LIMIT_BYTES,
         ))
         .await;
 
@@ -468,6 +469,7 @@ mod tests {
             "gemini",
             "gemini-test".to_owned(),
             false,
+            DEFAULT_SSE_FRAME_LIMIT_BYTES,
         ))
         .await;
 
@@ -489,6 +491,7 @@ mod tests {
             "gemini",
             "gemini-test".to_owned(),
             true,
+            DEFAULT_SSE_FRAME_LIMIT_BYTES,
         ))
         .await;
         let usage_chunks = output
@@ -504,7 +507,7 @@ mod tests {
 
     #[tokio::test]
     async fn oversized_complete_sse_frame_errors_without_forwarding_partial_frame() {
-        let content = "x".repeat(MAX_SSE_FRAME_BYTES);
+        let content = "x".repeat(DEFAULT_SSE_FRAME_LIMIT_BYTES);
         let data = json!({
             "id": "chatcmpl-large",
             "model": "gpt-test",
@@ -512,7 +515,7 @@ mod tests {
             "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
         });
         let input = format!("data: {}\n\n", data);
-        assert!(input.len() > MAX_SSE_FRAME_BYTES);
+        assert!(input.len() > DEFAULT_SSE_FRAME_LIMIT_BYTES);
 
         let (output, error) = collect_result(meter_stream(
             source_stream_with_chunk_size(&input, input.len()),
@@ -520,6 +523,7 @@ mod tests {
             "openai",
             "gpt-test".to_owned(),
             true,
+            DEFAULT_SSE_FRAME_LIMIT_BYTES,
         ))
         .await;
 
@@ -529,7 +533,7 @@ mod tests {
 
     #[tokio::test]
     async fn oversized_unterminated_sse_frame_errors_without_raw_passthrough() {
-        let input = format!("data: {}", "x".repeat(MAX_SSE_FRAME_BYTES + 1));
+        let input = format!("data: {}", "x".repeat(DEFAULT_SSE_FRAME_LIMIT_BYTES + 1));
 
         let (output, error) = collect_result(meter_stream(
             source_stream_with_chunk_size(&input, 32 * 1024),
@@ -537,6 +541,7 @@ mod tests {
             "openai",
             "gpt-test".to_owned(),
             false,
+            DEFAULT_SSE_FRAME_LIMIT_BYTES,
         ))
         .await;
 
