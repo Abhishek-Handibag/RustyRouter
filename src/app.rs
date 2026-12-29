@@ -8,14 +8,17 @@ use utoipa_swagger_ui::SwaggerUi;
 
 use crate::{
     handlers::{chat_completions, get_model, health, list_models},
-    limits::MAX_REQUEST_BODY_BYTES,
     middleware::auth::{GatewayAuth, require_bearer_token},
     openapi::ApiDoc,
     providers::router::ProviderRouter,
 };
 use utoipa::OpenApi;
 
-pub fn router(provider: ProviderRouter, gateway_auth: GatewayAuth) -> Router {
+pub fn router(
+    provider: ProviderRouter,
+    gateway_auth: GatewayAuth,
+    max_request_body_bytes: usize,
+) -> Router {
     let protected_chat_routes = Router::new()
         .route("/v1/chat/completions", post(chat_completions))
         .route("/v1/models", get(list_models))
@@ -25,7 +28,7 @@ pub fn router(provider: ProviderRouter, gateway_auth: GatewayAuth) -> Router {
     Router::new()
         .route("/health", get(health))
         .merge(protected_chat_routes)
-        .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
+        .layer(DefaultBodyLimit::max(max_request_body_bytes))
         .merge(SwaggerUi::new("/swagger-ui").url("/api-doc/openapi.json", ApiDoc::openapi()))
         .with_state(provider)
 }
@@ -43,7 +46,9 @@ mod tests {
     use tower::ServiceExt;
 
     use crate::{
-        config::Config, limits::MAX_REQUEST_BODY_BYTES, middleware::auth::GatewayAuth,
+        config::{Config, RuntimeConfig},
+        limits::DEFAULT_REQUEST_BODY_LIMIT_BYTES,
+        middleware::auth::GatewayAuth,
         providers::router::ProviderRouter,
     };
 
@@ -53,7 +58,15 @@ mod tests {
     const TEST_AUTHORIZATION: &str = "Bearer rusty-router-test-token-with-32-bytes-minimum";
 
     fn test_router(gateway_token: Option<&str>) -> Router {
+        test_router_with_body_limit(gateway_token, DEFAULT_REQUEST_BODY_LIMIT_BYTES)
+    }
+
+    fn test_router_with_body_limit(
+        gateway_token: Option<&str>,
+        max_request_body_bytes: usize,
+    ) -> Router {
         let provider = ProviderRouter::new(Config {
+            runtime: RuntimeConfig::default(),
             gateway_api_key: gateway_token.map(str::to_owned),
             openai_api_key: None,
             openai_model: "test-model".to_owned(),
@@ -64,7 +77,11 @@ mod tests {
             max_completion_tokens: 4096,
         })
         .expect("test HTTP client should initialize");
-        router(provider, GatewayAuth::new(gateway_token))
+        router(
+            provider,
+            GatewayAuth::new(gateway_token),
+            max_request_body_bytes,
+        )
     }
 
     async fn post_chat(app: Router, authorization: Option<&str>, body: Body) -> StatusCode {
@@ -204,7 +221,22 @@ mod tests {
             post_chat(
                 test_router(Some(TEST_TOKEN)),
                 Some(TEST_AUTHORIZATION),
-                Body::from(vec![b'a'; MAX_REQUEST_BODY_BYTES + 1]),
+                Body::from(vec![b'a'; DEFAULT_REQUEST_BODY_LIMIT_BYTES + 1]),
+            )
+            .await,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+    }
+
+    #[tokio::test]
+    async fn configured_request_body_limit_is_applied() {
+        assert_eq!(
+            post_chat(
+                test_router_with_body_limit(Some(TEST_TOKEN), 64),
+                Some(TEST_AUTHORIZATION),
+                Body::from(
+                    r#"{"model":"default","messages":[{"role":"user","content":"this request is larger than sixty-four bytes"}]}"#,
+                ),
             )
             .await,
             StatusCode::PAYLOAD_TOO_LARGE
