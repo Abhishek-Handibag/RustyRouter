@@ -13,7 +13,10 @@ use crate::{
     errors::ApiError,
     limits::{declared_size_exceeds, would_exceed_limit},
     models::ChatCompletionRequest,
-    providers::ProviderStream,
+    providers::{
+        ProviderStream,
+        capabilities::{ANTHROPIC_CAPABILITIES, RequestOptionBehavior, ToolCallSupport},
+    },
 };
 
 const MESSAGES_URL: &str = "https://api.anthropic.com/v1/messages";
@@ -132,19 +135,16 @@ impl AnthropicProvider {
         request: &ChatCompletionRequest,
         streaming: bool,
     ) -> Result<Value, ApiError> {
+        if streaming && !ANTHROPIC_CAPABILITIES.supports_streaming {
+            return Err(ApiError::invalid_request(
+                "streaming is not supported by the native Anthropic adapter",
+            ));
+        }
         let max_tokens = request.completion_token_limit(self.max_completion_tokens)?;
-        let unsupported = request.options.keys().find(|key| {
-            !matches!(
-                key.as_str(),
-                "max_tokens"
-                    | "stop"
-                    | "temperature"
-                    | "top_p"
-                    | "metadata"
-                    | "thinking"
-                    | "output_config"
-            )
-        });
+        let unsupported = request
+            .options
+            .keys()
+            .find(|key| !ANTHROPIC_CAPABILITIES.allows_request_option(key));
         if let Some(field) = unsupported {
             return Err(ApiError::invalid_request(format!(
                 "request option '{field}' is not supported by the native Anthropic adapter"
@@ -173,9 +173,11 @@ impl AnthropicProvider {
                     messages.push(json!({"role": "assistant", "content": message.content}));
                 }
                 crate::models::Role::Tool => {
-                    return Err(ApiError::invalid_request(
-                        "tool messages are not supported by the native Anthropic adapter yet",
-                    ));
+                    if ANTHROPIC_CAPABILITIES.tool_calls == ToolCallSupport::Unsupported {
+                        return Err(ApiError::invalid_request(
+                            "tool messages are not supported by the native Anthropic adapter yet",
+                        ));
+                    }
                 }
             }
         }
@@ -216,16 +218,22 @@ impl AnthropicProvider {
             };
             object.insert("stop_sequences".to_owned(), json!(sequences));
         }
-        for field in ["top_k", "metadata", "thinking", "output_config"] {
-            if let Some(value) = request.options.get(field) {
-                object.insert(field.to_owned(), value.clone());
+        for option in ANTHROPIC_CAPABILITIES.request_options {
+            if option.behavior == RequestOptionBehavior::Forward {
+                if let Some(value) = request.options.get(option.name) {
+                    object.insert(option.name.to_owned(), value.clone());
+                }
             }
         }
-        for (field, default) in [("temperature", 1.0), ("top_p", 0.99)] {
-            if let Some(value) = request.options.get(field) {
+        for option in ANTHROPIC_CAPABILITIES.request_options {
+            if let Some(RequestOptionBehavior::DefaultOnly(default)) =
+                ANTHROPIC_CAPABILITIES.request_option(option.name)
+                && let Some(value) = request.options.get(option.name)
+            {
                 if value.as_f64() != Some(default) {
                     return Err(ApiError::invalid_request(format!(
-                        "{field} must be omitted or set to its Anthropic default for this adapter"
+                        "{} must be omitted or set to its Anthropic default for this adapter",
+                        option.name
                     )));
                 }
             }
@@ -481,6 +489,7 @@ mod tests {
                 {"role": "assistant", "content": "hi"}
             ],
             "max_tokens": 64,
+            "top_k": 12,
             "stop": ["END", "STOP"],
             "stream": true
         }));
@@ -492,6 +501,7 @@ mod tests {
         assert_eq!(payload["system"], "system guidance\ndeveloper guidance");
         assert_eq!(payload["stream"], true);
         assert_eq!(payload["stop_sequences"], json!(["END", "STOP"]));
+        assert_eq!(payload["top_k"], 12);
         assert_eq!(payload["messages"][0]["role"], "user");
         assert_eq!(payload["messages"][1]["role"], "assistant");
     }
@@ -507,6 +517,20 @@ mod tests {
             error_status(
                 provider()
                     .to_anthropic_request(&unsupported, false)
+                    .unwrap_err()
+            ),
+            StatusCode::BAD_REQUEST
+        );
+
+        let non_default_sampling = request(json!({
+            "model": "anthropic/claude-test",
+            "messages": [{"role": "user", "content": "hello"}],
+            "temperature": 0.5
+        }));
+        assert_eq!(
+            error_status(
+                provider()
+                    .to_anthropic_request(&non_default_sampling, false)
                     .unwrap_err()
             ),
             StatusCode::BAD_REQUEST

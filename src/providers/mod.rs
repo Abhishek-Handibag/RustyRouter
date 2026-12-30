@@ -1,4 +1,5 @@
 pub mod anthropic;
+pub mod capabilities;
 pub mod router;
 
 use std::{io, pin::Pin};
