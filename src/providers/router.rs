@@ -9,7 +9,11 @@ use crate::{
     limits::{declared_size_exceeds, would_exceed_limit},
     models::ChatCompletionRequest,
     observability::{log_completion_usage, meter_stream, normalize_completion_usage},
-    providers::{ProviderStream, anthropic::AnthropicProvider},
+    providers::{
+        ProviderStream,
+        anthropic::AnthropicProvider,
+        capabilities::{GEMINI_CAPABILITIES, OPENAI_CAPABILITIES, ProviderCapabilities},
+    },
 };
 
 const OPENAI_CHAT_COMPLETIONS_URL: &str = "https://api.openai.com/v1/chat/completions";
@@ -28,7 +32,7 @@ pub struct ProviderRouter {
 
 #[derive(Clone)]
 struct ProviderConfig {
-    name: &'static str,
+    capabilities: &'static ProviderCapabilities,
     api_key: Option<String>,
     model: String,
     endpoint: &'static str,
@@ -59,13 +63,13 @@ impl ProviderRouter {
         Ok(Self {
             client,
             openai: ProviderConfig {
-                name: "openai",
+                capabilities: &OPENAI_CAPABILITIES,
                 api_key: config.openai_api_key,
                 model: config.openai_model,
                 endpoint: OPENAI_CHAT_COMPLETIONS_URL,
             },
             gemini: config.gemini_model.map(|model| ProviderConfig {
-                name: "gemini",
+                capabilities: &GEMINI_CAPABILITIES,
                 api_key: config.gemini_api_key,
                 model,
                 endpoint: GEMINI_CHAT_COMPLETIONS_URL,
@@ -125,7 +129,11 @@ impl ProviderRouter {
 
                 let response =
                     serde_json::from_slice(&body).map_err(|_| ApiError::upstream_error())?;
-                (provider.name, provider.model.as_str(), response)
+                (
+                    provider.capabilities.name,
+                    provider.model.as_str(),
+                    response,
+                )
             }
             SelectedProvider::Anthropic(provider) => (
                 "anthropic",
@@ -149,7 +157,7 @@ impl ProviderRouter {
                 let stream = response.bytes_stream().map_err(io::Error::other);
                 (
                     Box::pin(stream) as ProviderStream,
-                    provider.name,
+                    provider.capabilities.name,
                     provider.model.clone(),
                 )
             }
@@ -216,6 +224,20 @@ impl ProviderRouter {
         provider: &ProviderConfig,
         streaming: bool,
     ) -> Result<reqwest::Response, ApiError> {
+        if streaming && !provider.capabilities.supports_streaming {
+            return Err(ApiError::invalid_request(
+                "streaming is not supported by the selected provider",
+            ));
+        }
+        if let Some(field) = request
+            .options
+            .keys()
+            .find(|field| !provider.capabilities.allows_request_option(field))
+        {
+            return Err(ApiError::invalid_request(format!(
+                "request option '{field}' is not supported by the selected provider"
+            )));
+        }
         let completion_token_limit = request.completion_token_limit(self.max_completion_tokens)?;
         let api_key = provider
             .api_key
@@ -254,7 +276,7 @@ impl ProviderRouter {
         let status = response.status();
         if !status.is_success() {
             tracing::warn!(
-                upstream_provider = provider.name,
+                upstream_provider = provider.capabilities.name,
                 upstream_status = %status,
                 "Provider chat completion request failed"
             );
@@ -321,7 +343,7 @@ mod tests {
         else {
             panic!("unprefixed model should use the OpenAI-compatible route");
         };
-        assert_eq!(provider.name, "openai");
+        assert_eq!(provider.capabilities.name, "openai");
         assert_eq!(provider.model, "gpt-test");
     }
 
@@ -337,7 +359,7 @@ mod tests {
             else {
                 panic!("compatible provider prefix should select a compatible route");
             };
-            assert_eq!(provider.name, expected_provider);
+            assert_eq!(provider.capabilities.name, expected_provider);
             assert_eq!(provider.model, expected_model);
         }
 

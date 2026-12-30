@@ -13,6 +13,9 @@ pub const DEFAULT_HOST: &str = "127.0.0.1";
 pub const DEFAULT_PORT: u16 = 8080;
 pub const DEFAULT_UPSTREAM_CONNECT_TIMEOUT_SECONDS: u64 = 10;
 pub const DEFAULT_UPSTREAM_REQUEST_TIMEOUT_SECONDS: u64 = 90;
+pub const MAX_UPSTREAM_CONNECT_TIMEOUT_SECONDS: u64 = 300;
+pub const MAX_UPSTREAM_REQUEST_TIMEOUT_SECONDS: u64 = 3_600;
+const PLACEHOLDER_SECRET_PREFIX: &str = "replace-with-";
 
 #[derive(Clone)]
 pub struct RuntimeConfig {
@@ -62,12 +65,12 @@ impl Config {
             upstream_connect_timeout: Duration::from_secs(read_bounded_u64(
                 "UPSTREAM_CONNECT_TIMEOUT_SECONDS",
                 DEFAULT_UPSTREAM_CONNECT_TIMEOUT_SECONDS,
-                300,
+                MAX_UPSTREAM_CONNECT_TIMEOUT_SECONDS,
             )),
             upstream_request_timeout: Duration::from_secs(read_bounded_u64(
                 "UPSTREAM_REQUEST_TIMEOUT_SECONDS",
                 DEFAULT_UPSTREAM_REQUEST_TIMEOUT_SECONDS,
-                3_600,
+                MAX_UPSTREAM_REQUEST_TIMEOUT_SECONDS,
             )),
             max_request_body_bytes: read_bounded_usize(
                 "MAX_REQUEST_BODY_BYTES",
@@ -141,6 +144,119 @@ impl Config {
             max_completion_tokens,
         })
     }
+
+    pub fn validate(&self) -> io::Result<()> {
+        validate_optional_secret("GATEWAY_API_KEY", self.gateway_api_key.as_deref(), 32)?;
+        validate_optional_secret("OPENAI_API_KEY", self.openai_api_key.as_deref(), 1)?;
+        validate_provider_pair(
+            "GEMINI_API_KEY",
+            self.gemini_api_key.as_deref(),
+            "GEMINI_MODEL",
+            self.gemini_model.as_deref(),
+        )?;
+        validate_provider_pair(
+            "ANTHROPIC_API_KEY",
+            self.anthropic_api_key.as_deref(),
+            "ANTHROPIC_MODEL",
+            self.anthropic_model.as_deref(),
+        )?;
+
+        if self.openai_model.trim().is_empty() {
+            return Err(invalid_config("OPENAI_MODEL must not be empty"));
+        }
+        if self.max_completion_tokens == 0
+            || self.max_completion_tokens > HARD_MAX_COMPLETION_TOKENS
+        {
+            return Err(invalid_config(
+                "MAX_COMPLETION_TOKENS must be from 1 through 128000",
+            ));
+        }
+        if self.runtime.host.trim().is_empty() || self.runtime.host.trim() != self.runtime.host {
+            return Err(invalid_config(
+                "HOST must not be empty or contain surrounding whitespace",
+            ));
+        }
+        if self.runtime.port == 0 {
+            return Err(invalid_config("PORT must be from 1 through 65535"));
+        }
+        if !duration_in_seconds_range(
+            self.runtime.upstream_connect_timeout,
+            MAX_UPSTREAM_CONNECT_TIMEOUT_SECONDS,
+        ) {
+            return Err(invalid_config(
+                "UPSTREAM_CONNECT_TIMEOUT_SECONDS must be from 1 through 300",
+            ));
+        }
+        if !duration_in_seconds_range(
+            self.runtime.upstream_request_timeout,
+            MAX_UPSTREAM_REQUEST_TIMEOUT_SECONDS,
+        ) {
+            return Err(invalid_config(
+                "UPSTREAM_REQUEST_TIMEOUT_SECONDS must be from 1 through 3600",
+            ));
+        }
+        if !(1..=MAX_REQUEST_BODY_LIMIT_BYTES).contains(&self.runtime.max_request_body_bytes) {
+            return Err(invalid_config(
+                "MAX_REQUEST_BODY_BYTES must be from 1 through 16777216",
+            ));
+        }
+        if !(1..=MAX_UPSTREAM_RESPONSE_LIMIT_BYTES)
+            .contains(&self.runtime.max_upstream_response_bytes)
+        {
+            return Err(invalid_config(
+                "MAX_UPSTREAM_RESPONSE_BYTES must be from 1 through 67108864",
+            ));
+        }
+        if !(1..=MAX_SSE_FRAME_LIMIT_BYTES).contains(&self.runtime.max_sse_frame_bytes) {
+            return Err(invalid_config(
+                "MAX_SSE_FRAME_BYTES must be from 1 through 16777216",
+            ));
+        }
+
+        Ok(())
+    }
+}
+
+fn validate_provider_pair(
+    key_name: &'static str,
+    api_key: Option<&str>,
+    model_name: &'static str,
+    model: Option<&str>,
+) -> io::Result<()> {
+    match (api_key, model) {
+        (None, None) => Ok(()),
+        (Some(api_key), Some(model)) => {
+            validate_optional_secret(key_name, Some(api_key), 1)?;
+            if model.trim().is_empty() {
+                return Err(invalid_config(format!("{model_name} must not be empty")));
+            }
+            Ok(())
+        }
+        (Some(_), None) => Err(invalid_config(format!("{key_name} requires {model_name}"))),
+        (None, Some(_)) => Err(invalid_config(format!("{model_name} requires {key_name}"))),
+    }
+}
+
+fn validate_optional_secret(
+    name: &'static str,
+    value: Option<&str>,
+    min_length: usize,
+) -> io::Result<()> {
+    let Some(value) = value else {
+        return Ok(());
+    };
+    if value.trim() != value || value.trim().len() < min_length || is_placeholder_secret(value) {
+        return Err(invalid_config(format!("{name} is not a usable credential")));
+    }
+    Ok(())
+}
+
+fn duration_in_seconds_range(value: Duration, maximum_seconds: u64) -> bool {
+    value >= Duration::from_secs(1) && value <= Duration::from_secs(maximum_seconds)
+}
+
+fn invalid_config(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message.into())
 }
 
 fn read_host() -> io::Result<String> {
@@ -240,16 +356,42 @@ fn parse_bounded_usize(value: &str, maximum: usize) -> Option<usize> {
 /// Trims configured credentials and treats example placeholders as absent.
 fn normalize_secret(value: String) -> Option<String> {
     let value = value.trim();
-    if value.is_empty() || value.to_ascii_lowercase().starts_with("replace-with-") {
+    if value.is_empty() || is_placeholder_secret(value) {
         None
     } else {
         Some(value.to_owned())
     }
 }
 
+fn is_placeholder_secret(value: &str) -> bool {
+    value
+        .trim()
+        .get(..PLACEHOLDER_SECRET_PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(PLACEHOLDER_SECRET_PREFIX))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{normalize_secret, parse_bounded_usize, parse_port};
+    use std::time::Duration;
+
+    use super::{
+        Config, RuntimeConfig, is_placeholder_secret, normalize_secret, parse_bounded_usize,
+        parse_port,
+    };
+
+    fn valid_config() -> Config {
+        Config {
+            runtime: RuntimeConfig::default(),
+            gateway_api_key: Some("rusty-router-test-token-with-32-bytes-minimum".to_owned()),
+            openai_api_key: Some("sk-openai-test".to_owned()),
+            openai_model: "gpt-test".to_owned(),
+            gemini_api_key: None,
+            gemini_model: None,
+            anthropic_api_key: None,
+            anthropic_model: None,
+            max_completion_tokens: 4096,
+        }
+    }
 
     #[test]
     fn rejects_empty_and_example_provider_keys() {
@@ -267,6 +409,7 @@ mod tests {
     #[test]
     fn placeholder_prefix_check_is_case_insensitive() {
         assert_eq!(normalize_secret("Replace-With-example".into()), None);
+        assert!(is_placeholder_secret("  RePlAcE-wItH-example  "));
     }
 
     #[test]
@@ -287,5 +430,78 @@ mod tests {
         assert_eq!(parse_bounded_usize("1024", 2048), Some(1024));
         assert_eq!(parse_bounded_usize("0", 2048), None);
         assert_eq!(parse_bounded_usize("2049", 2048), None);
+    }
+
+    #[test]
+    fn config_validation_rejects_partial_provider_pairs() {
+        let mut config = valid_config();
+        config.gemini_api_key = Some("gemini-test-key".to_owned());
+        assert!(
+            config
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("GEMINI_MODEL")
+        );
+
+        let mut config = valid_config();
+        config.gemini_model = Some("gemini-test".to_owned());
+        assert!(
+            config
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("GEMINI_API_KEY")
+        );
+
+        let mut config = valid_config();
+        config.anthropic_api_key = Some("anthropic-test-key".to_owned());
+        assert!(
+            config
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("ANTHROPIC_MODEL")
+        );
+
+        let mut config = valid_config();
+        config.anthropic_model = Some("claude-test".to_owned());
+        assert!(
+            config
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("ANTHROPIC_API_KEY")
+        );
+    }
+
+    #[test]
+    fn config_validation_rejects_invalid_keys_and_runtime_values() {
+        let mut config = valid_config();
+        config.openai_api_key = Some("replace-with-openai-key".to_owned());
+        assert!(config.validate().is_err());
+
+        let mut config = valid_config();
+        config.gemini_api_key = Some("replace-with-gemini-key".to_owned());
+        config.gemini_model = Some("gemini-test".to_owned());
+        assert!(config.validate().is_err());
+
+        let mut config = valid_config();
+        config.runtime.upstream_request_timeout = Duration::ZERO;
+        assert!(config.validate().is_err());
+
+        let mut config = valid_config();
+        config.runtime.max_sse_frame_bytes = 0;
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn config_validation_accepts_complete_optional_provider_pairs() {
+        let mut config = valid_config();
+        config.gemini_api_key = Some("gemini-test-key".to_owned());
+        config.gemini_model = Some("gemini-test".to_owned());
+        config.anthropic_api_key = Some("anthropic-test-key".to_owned());
+        config.anthropic_model = Some("claude-test".to_owned());
+        assert!(config.validate().is_ok());
     }
 }

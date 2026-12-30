@@ -18,6 +18,7 @@ async fn main() -> Result<(), std::io::Error> {
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
     let config = config::Config::from_env()?;
+    config.validate()?;
     let gateway_auth_configured = config.gateway_api_key.is_some();
     let openai_configured = config.openai_api_key.is_some();
     let gemini_configured = config.gemini_api_key.is_some() && config.gemini_model.is_some();
