@@ -20,7 +20,9 @@ Copy `.env.example` to `.env` and set `OPENAI_API_KEY` to your OpenAI API key an
 
 `MAX_COMPLETION_TOKENS` defaults to `4096` and sets both the gateway default and maximum accepted output-token request. Set it from `1` to `128000`. Requests omitting both `max_completion_tokens` and the legacy `max_tokens` receive this default; requests exceeding it are rejected with `400`.
 
-Gemini and Anthropic routes are optional. Set both the provider API key and model (`GEMINI_API_KEY` with `GEMINI_MODEL`, or `ANTHROPIC_API_KEY` with `ANTHROPIC_MODEL`) to expose that provider through `/v1/models`. Clients select a configured route with a prefixed model ID such as `gemini/<model>` or `anthropic/<model>`. Gemini uses Google's OpenAI-compatible endpoint. Anthropic uses the native Messages API and the gateway translates text responses and streaming events to the OpenAI-style response format. Anthropic text conversations, output-token limits, stop sequences, and selected Anthropic options are supported. Tool calls and unsupported OpenAI options return `400`; `temperature` and `top_p` are accepted only when omitted or set to the adapter's Anthropic defaults.
+Gemini and Anthropic routes are optional. Set both the provider API key and model (`GEMINI_API_KEY` with `GEMINI_MODEL`, or `ANTHROPIC_API_KEY` with `ANTHROPIC_MODEL`) to expose that provider through `/v1/models`. Clients select a configured route with a prefixed model ID such as `gemini/<model>` or `anthropic/<model>`. Gemini uses Google's OpenAI-compatible endpoint. Anthropic uses the native Messages API and the gateway translates text responses and streaming events to the OpenAI-style response format. Anthropic text conversations, output-token limits, stop sequences, `top_k`, `metadata`, `thinking`, and `output_config` are supported. Tool calls and unsupported OpenAI options return `400`; `temperature` and `top_p` are accepted only when omitted or set to the adapter's Anthropic defaults.
+
+Gemini and Anthropic must each be configured with both a provider key and model. A partial pair stops startup with a configuration error. OpenAI remains optional, so the gateway can run with Gemini or Anthropic alone.
 
 From the repository root, start the server:
 
@@ -30,7 +32,7 @@ cargo run
 
 Cargo installs the dependencies, builds the application, and starts the server on the default address shown below. Set HOST and PORT in .env to change the listener. The defaults are 127.0.0.1 and 8080; containers that need to accept external traffic usually set HOST=0.0.0.0. Invalid host or port values stop startup.
 
-Upstream connection and total request timeouts are configurable with UPSTREAM_CONNECT_TIMEOUT_SECONDS (default 10, valid range 1 to 300) and UPSTREAM_REQUEST_TIMEOUT_SECONDS (default 90, valid range 1 to 3600). Request body, buffered upstream response, and individual SSE frame limits can be set with MAX_REQUEST_BODY_BYTES (default 1 MiB, maximum 16 MiB), MAX_UPSTREAM_RESPONSE_BYTES (default 16 MiB, maximum 64 MiB), and MAX_SSE_FRAME_BYTES (default 1 MiB, maximum 16 MiB). Values must be greater than zero; invalid numeric values log a warning and use their defaults.
+Upstream connection and total request timeouts are configurable with UPSTREAM_CONNECT_TIMEOUT_SECONDS (default 10, valid range 1 to 300) and UPSTREAM_REQUEST_TIMEOUT_SECONDS (default 90, valid range 1 to 3600). Request body, buffered upstream response, and individual SSE frame limits can be set with MAX_REQUEST_BODY_BYTES (default 1 MiB, maximum 16 MiB), MAX_UPSTREAM_RESPONSE_BYTES (default 16 MiB, maximum 64 MiB), and MAX_SSE_FRAME_BYTES (default 1 MiB, maximum 16 MiB). Values must be greater than zero; invalid timeout and size-limit values log a warning and use their defaults.
 
 Startup logs show the effective listener, configured provider state, and operational limits without printing credentials. Ctrl+C triggers graceful shutdown; Unix deployments also handle SIGTERM.
 

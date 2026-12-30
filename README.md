@@ -52,7 +52,9 @@ It listens on `http://127.0.0.1:8080`.
 
 If `MAX_COMPLETION_TOKENS` is invalid, the gateway logs a warning and uses `4096`. The gateway adds the configured maximum to requests that omit both `max_completion_tokens` and `max_tokens`. Requests above the configured maximum are rejected with `400`.
 
-Invalid numeric settings log a warning and use their defaults. The startup log reports the effective bind address, provider configuration state, completion-token ceiling, timeouts, and size limits without logging credentials. On Unix, the server handles both Ctrl+C and SIGTERM with graceful shutdown; Ctrl+C is supported on other platforms. Set HOST to 0.0.0.0 when the service needs to accept connections from outside its local interface, such as in a container.
+Gemini and Anthropic must each be configured with both a key and model; a partial pair stops startup with a configuration error. OpenAI remains optional so the gateway can run with another configured provider.
+
+Invalid timeout, completion-token, and byte-limit settings log a warning and use their defaults. The startup log reports the effective bind address, provider configuration state, completion-token ceiling, timeouts, and size limits without logging credentials. On Unix, the server handles both Ctrl+C and SIGTERM with graceful shutdown; Ctrl+C is supported on other platforms. Set HOST to 0.0.0.0 when the service needs to accept connections from outside its local interface, such as in a container.
 
 ## API
 
@@ -82,7 +84,7 @@ curl http://127.0.0.1:8080/v1/chat/completions -H "Authorization: Bearer YOUR_GA
 
 Malformed JSON and JSON that does not match the chat request schema return `400 Bad Request`. Request bodies above the configured limit return `413 Payload Too Large` (1 MiB by default).
 
-The default OpenAI route accepts a client-facing model alias and sends requests to `OPENAI_MODEL`. To select another configured provider, use the exact prefixed model ID returned by `/v1/models`, such as `gemini/gemini-3-flash-preview` or `anthropic/claude-sonnet-4-6`. Gemini uses Google's OpenAI-compatible endpoint. Anthropic uses the native Messages API, with its request and text response translated to the gateway's Chat Completions format. Its SSE events are translated to OpenAI-style chunks. The adapter supports text conversations and selected Anthropic options (`stop`, `metadata`, `thinking`, and `output_config`); tool calls and unsupported OpenAI options return `400`. `temperature` and `top_p` are accepted only when omitted or set to the adapter's Anthropic defaults. The legacy `max_tokens` option is normalized to the gateway's output-token limit.
+The default OpenAI route accepts a client-facing model alias and sends requests to `OPENAI_MODEL`. To select another configured provider, use the exact prefixed model ID returned by `/v1/models`, such as `gemini/gemini-3-flash-preview` or `anthropic/claude-sonnet-4-6`. Gemini uses Google's OpenAI-compatible endpoint. Anthropic uses the native Messages API, with its request and text response translated to the gateway's Chat Completions format. Its SSE events are translated to OpenAI-style chunks. The adapter supports text conversations and selected Anthropic options (`stop`, `top_k`, `metadata`, `thinking`, and `output_config`); tool calls and unsupported OpenAI options return `400`. `temperature` and `top_p` are accepted only when omitted or set to the adapter's Anthropic defaults. The legacy `max_tokens` option is normalized to the gateway's output-token limit.
 
 See Anthropic's [Messages API reference](https://platform.claude.com/docs/en/api/messages/create) and [streaming event documentation](https://platform.claude.com/docs/en/build-with-claude/streaming) for provider behavior and event details.
 

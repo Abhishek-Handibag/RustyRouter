@@ -20,7 +20,7 @@ RustyRouter is an OpenAI-style LLM gateway implemented with Rust, Axum, and Toki
 - Explicit provider model IDs are selected by prefix and must match the configured model exactly: `gemini/<GEMINI_MODEL>` and `anthropic/<ANTHROPIC_MODEL>`. `openai/<OPENAI_MODEL>` is also accepted.
 - Gemini uses Google's OpenAI-compatible chat-completions endpoint. Anthropic uses its native Messages API; the provider module translates text requests and responses, including SSE events, to the gateway's OpenAI-style contract.
 - Anthropic buffered and streamed completions use the same `chatcmpl-` ID normalization and a Unix-seconds `created` timestamp shared by all chunks in a stream.
-- The Anthropic adapter supports text-only user/assistant conversations, leading system/developer prompts, output-token limits, stop sequences, and selected Anthropic options (`metadata`, `thinking`, `output_config`). Unsupported OpenAI request options, tool messages, or system/developer messages after conversation content return `400`. `temperature` and `top_p` are accepted only when omitted or set to the adapter's Anthropic defaults.
+- The Anthropic adapter supports text-only user/assistant conversations, leading system/developer prompts, output-token limits, stop sequences, and selected Anthropic options (`top_k`, `metadata`, `thinking`, `output_config`). Unsupported OpenAI request options, tool messages, or system/developer messages after conversation content return `400`. `temperature` and `top_p` are accepted only when omitted or set to the adapter's Anthropic defaults.
 - Anthropic prompt usage includes uncached, cache-created, and cache-read input tokens so the gateway's `prompt_tokens` count reflects total input processing.
 - OpenAI-compatible provider options are forwarded. The gateway normalizes `max_tokens` to its provider-specific output-token field and applies a configured default and ceiling.
 
@@ -43,6 +43,8 @@ Configuration is loaded from environment variables, with `.env` loaded for local
 
 Placeholder prefix matching is case-insensitive. Provider routes are listed only when their provider key and model are both configured; placeholder credentials do not enable or advertise a route. Provider credentials are server-side; clients send only `GATEWAY_API_KEY`.
 
+Gemini and Anthropic key/model pairs must each be complete or startup fails. OpenAI is optional.
+
 ## Code layout
 
 ```text
@@ -58,6 +60,7 @@ src/
   handlers/               One HTTP handler per endpoint
   middleware/auth.rs      Gateway bearer authentication
   providers/router.rs     Provider selection and OpenAI-compatible upstream calls
+  providers/capabilities.rs Shared provider option, streaming, and tool-call policies
   providers/anthropic.rs  Native Anthropic Messages request/response and SSE translation
 ```
 
@@ -96,11 +99,12 @@ Startup diagnostics report the effective listener, boolean provider configuratio
 Run `cargo test` before considering a behavior change complete. Tests stay local and do not call provider APIs. Current coverage includes bearer authentication, malformed requests and token limits, configured provider aliases, Anthropic request/response and SSE translation, split SSE frames and usage filtering, and request/response size boundaries.
 
 Runtime configuration tests cover port and byte-limit validation, and the HTTP tests confirm that the configured request-body limit is applied.
+Provider capability tests cover option forwarding, translation, and default-only settings.
 
 ## Known limitations and future work
 
 - The gateway currently has one shared client key, not per-client keys or revocation.
 - Request rate limits, shared Redis counters, budgets, persistent usage records, and cost estimation are not implemented. Usage is available in response fields and structured logs only.
 - The Anthropic adapter supports text content and selected options; image content, tool calls, and full parity with Anthropic Messages are not implemented.
-- Provider-specific option compatibility is not yet represented as a capability registry.
+- Provider capability definitions currently cover request-option policy, streaming, and tool forwarding; capability discovery is not exposed by the API.
 - The configured output-token ceiling does not limit input tokens, total request rate, or aggregate spend.
