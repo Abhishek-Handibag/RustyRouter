@@ -110,6 +110,7 @@ Start the server, then open [Swagger UI](http://127.0.0.1:8080/swagger-ui). The 
 cargo fmt
 cargo check
 cargo test
+cargo clippy --all-targets -- -D warnings
 ```
 
 See [SETUP.md](SETUP.md) for platform-specific setup, health checks, and logging instructions.

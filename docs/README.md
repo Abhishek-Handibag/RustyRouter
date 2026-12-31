@@ -94,6 +94,8 @@ Startup diagnostics report the effective listener, boolean provider configuratio
 7. Update this guide for architecture, security, configuration, provider, or operational changes; update the root README and `SETUP.md` for user-facing or setup changes.
 8. Format Rust code with `cargo fmt` and use `cargo check` to verify compilation. Add focused tests for behavior changes when the task and active instructions call for test work.
 
+9. Run strict Clippy across all targets with warnings denied before considering a code change complete.
+
 ## Automated tests
 
 Run `cargo test` before considering a behavior change complete. Tests stay local and do not call provider APIs. Current coverage includes bearer authentication, malformed requests and token limits, configured provider aliases, Anthropic request/response and SSE translation, split SSE frames and usage filtering, and request/response size boundaries.
