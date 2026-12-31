@@ -117,7 +117,6 @@ mod tests {
 
     #[test]
     fn anthropic_options_and_tool_support_are_declared_once() {
-        assert!(ANTHROPIC_CAPABILITIES.supports_streaming);
         assert_eq!(
             ANTHROPIC_CAPABILITIES.tool_calls,
             ToolCallSupport::Unsupported

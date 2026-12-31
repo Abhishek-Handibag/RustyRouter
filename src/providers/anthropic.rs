@@ -219,23 +219,22 @@ impl AnthropicProvider {
             object.insert("stop_sequences".to_owned(), json!(sequences));
         }
         for option in ANTHROPIC_CAPABILITIES.request_options {
-            if option.behavior == RequestOptionBehavior::Forward {
-                if let Some(value) = request.options.get(option.name) {
-                    object.insert(option.name.to_owned(), value.clone());
-                }
+            if option.behavior == RequestOptionBehavior::Forward
+                && let Some(value) = request.options.get(option.name)
+            {
+                object.insert(option.name.to_owned(), value.clone());
             }
         }
         for option in ANTHROPIC_CAPABILITIES.request_options {
             if let Some(RequestOptionBehavior::DefaultOnly(default)) =
                 ANTHROPIC_CAPABILITIES.request_option(option.name)
                 && let Some(value) = request.options.get(option.name)
+                && value.as_f64() != Some(default)
             {
-                if value.as_f64() != Some(default) {
-                    return Err(ApiError::invalid_request(format!(
-                        "{} must be omitted or set to its Anthropic default for this adapter",
-                        option.name
-                    )));
-                }
+                return Err(ApiError::invalid_request(format!(
+                    "{} must be omitted or set to its Anthropic default for this adapter",
+                    option.name
+                )));
             }
         }
         Ok(payload)
