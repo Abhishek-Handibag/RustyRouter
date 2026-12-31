@@ -123,11 +123,12 @@ pub fn meter_stream(
                 }
 
                 if metadata.done {
-                    if expose_usage && !usage_emitted {
-                        if let Some(counts) = usage {
-                            yield encode_usage_chunk(&completion_id, &response_model, created, counts)?;
-                            usage_emitted = true;
-                        }
+                    if expose_usage
+                        && !usage_emitted
+                        && let Some(counts) = usage
+                    {
+                        yield encode_usage_chunk(&completion_id, &response_model, created, counts)?;
+                        usage_emitted = true;
                     }
                     yield Bytes::from(frame);
                 } else if !metadata.usage_only {
@@ -166,11 +167,12 @@ pub fn meter_stream(
                 logged = true;
             }
             if metadata.done {
-                if expose_usage && !usage_emitted {
-                    if let Some(counts) = usage {
-                        yield encode_usage_chunk(&completion_id, &response_model, created, counts)?;
-                        usage_emitted = true;
-                    }
+                if expose_usage
+                    && !usage_emitted
+                    && let Some(counts) = usage
+                {
+                    yield encode_usage_chunk(&completion_id, &response_model, created, counts)?;
+                    usage_emitted = true;
                 }
                 yield Bytes::from(pending);
             } else if !metadata.usage_only {
@@ -187,10 +189,8 @@ pub fn meter_stream(
         if !logged {
             log_completion_usage(&request_id, provider, &model, usage, false);
         }
-        if expose_usage && !usage_emitted {
-            if let Some(counts) = usage {
-                yield encode_usage_chunk(&completion_id, &response_model, created, counts)?;
-            }
+        if expose_usage && !usage_emitted && let Some(counts) = usage {
+            yield encode_usage_chunk(&completion_id, &response_model, created, counts)?;
         }
     };
     Box::pin(metered)
@@ -330,9 +330,7 @@ fn strip_usage_field(frame: &[u8]) -> Option<Vec<u8>> {
         .join("\n");
     let mut value = serde_json::from_str::<Value>(&data).ok()?;
     let object = value.as_object_mut()?;
-    if object.remove("usage").is_none() {
-        return None;
-    }
+    object.remove("usage")?;
     let serialized = serde_json::to_string(&value).ok()?;
     let mut output = Vec::new();
     for line in frame_text.lines() {
