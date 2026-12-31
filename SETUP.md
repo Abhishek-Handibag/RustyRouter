@@ -124,6 +124,12 @@ Check source code without a full build:
 cargo check
 ```
 
+Run strict lint checks:
+
+```text
+cargo clippy --all-targets -- -D warnings
+```
+
 ## Logging
 
 The default log level is `info`. Override it with `RUST_LOG`:
