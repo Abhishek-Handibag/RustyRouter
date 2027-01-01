@@ -18,7 +18,7 @@ If Rust is not installed, install Rust with `rustup` and reopen your terminal.
 
 Copy `.env.example` to `.env` and set `OPENAI_API_KEY` to your OpenAI API key and `GATEWAY_API_KEY` to a unique, high-entropy client token of at least 32 characters. Empty values and values beginning with `replace-with-` (case-insensitive) are treated as unconfigured for gateway, OpenAI, Gemini, and Anthropic keys. Protected routes remain locked until a valid gateway key is set, and placeholder provider keys do not enable or advertise provider routes. The `.env` file is ignored by Git. `OPENAI_MODEL` defaults to `gpt-6-luna`; set it in `.env` to select another OpenAI model.
 
-`MAX_COMPLETION_TOKENS` defaults to `4096` and sets both the gateway default and maximum accepted output-token request. Set it from `1` to `128000`. Requests omitting both `max_completion_tokens` and the legacy `max_tokens` receive this default; requests exceeding it are rejected with `400`.
+`MAX_COMPLETION_TOKENS` defaults to `4096` and sets both the gateway default and maximum accepted output-token request. Set it from `1` to `128000`. Requests omitting both `max_completion_tokens` and the legacy `max_tokens` receive this default; requests exceeding it are rejected with `400`. OpenAI requests preserve the selected field (`max_completion_tokens` by default), while Gemini's OpenAI-compatible endpoint receives `max_tokens`. The native Anthropic adapter also uses `max_tokens`.
 
 Gemini and Anthropic routes are optional. Set both the provider API key and model (`GEMINI_API_KEY` with `GEMINI_MODEL`, or `ANTHROPIC_API_KEY` with `ANTHROPIC_MODEL`) to expose that provider through `/v1/models`. Clients select a configured route with a prefixed model ID such as `gemini/<model>` or `anthropic/<model>`. Gemini uses Google's OpenAI-compatible endpoint. Anthropic uses the native Messages API and the gateway translates text responses and streaming events to the OpenAI-style response format. Anthropic text conversations, output-token limits, stop sequences, `top_k`, `metadata`, `thinking`, and `output_config` are supported. Tool calls and unsupported OpenAI options return `400`; `temperature` and `top_p` are accepted only when omitted or set to the adapter's Anthropic defaults.
 
@@ -58,7 +58,7 @@ The default OpenAI route accepts the client's `model` field as an alias and send
 
 Successful chat responses include an `x-request-id` header that also appears in token usage logs. Non-streaming responses return normalized `prompt_tokens`, `completion_tokens`, and `total_tokens` when the provider supplies them. For streams, add `"stream_options":{"include_usage":true}` to receive the final usage chunk. Usage logs contain only the request ID, provider, configured model, token counts, and stream completion state; usage data is not persisted.
 
-Each complete SSE frame is buffered for metering up to 1 MiB by default; MAX_SSE_FRAME_BYTES changes that limit. A larger frame terminates the stream with an error instead of forwarding a partial frame.
+Each complete SSE frame is buffered for metering up to 1 MiB by default; MAX_SSE_FRAME_BYTES changes that limit. Frames must end with an SSE blank line (`\n\n` or `\r\n\r\n`). An oversized frame or an upstream stream that ends before its frame terminator produces a stream error without forwarding the partial frame.
 
 For example, send a chat request with `model` set to any client-facing alias:
 
