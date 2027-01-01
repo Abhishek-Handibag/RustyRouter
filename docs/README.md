@@ -22,7 +22,7 @@ RustyRouter is an OpenAI-style LLM gateway implemented with Rust, Axum, and Toki
 - Anthropic buffered and streamed completions use the same `chatcmpl-` ID normalization and a Unix-seconds `created` timestamp shared by all chunks in a stream.
 - The Anthropic adapter supports text-only user/assistant conversations, leading system/developer prompts, output-token limits, stop sequences, and selected Anthropic options (`top_k`, `metadata`, `thinking`, `output_config`). Unsupported OpenAI request options, tool messages, or system/developer messages after conversation content return `400`. `temperature` and `top_p` are accepted only when omitted or set to the adapter's Anthropic defaults.
 - Anthropic prompt usage includes uncached, cache-created, and cache-read input tokens so the gateway's `prompt_tokens` count reflects total input processing.
-- OpenAI-compatible provider options are forwarded. The gateway normalizes `max_tokens` to its provider-specific output-token field and applies a configured default and ceiling.
+- OpenAI-compatible provider options are forwarded. The gateway accepts either `max_completion_tokens` or `max_tokens`, applies its configured default and ceiling, then preserves the selected field for OpenAI (defaulting to `max_completion_tokens`) and emits `max_tokens` to Gemini. The native Anthropic adapter sends `max_tokens`.
 
 ## Configuration
 
@@ -74,7 +74,7 @@ Keep `main.rs` focused on startup. Route assembly belongs in `app.rs`; handlers 
 - Provider errors are mapped to generic gateway errors. Logs may include the provider name and upstream status, but not the upstream body or request content.
 - Usage logs include only the generated request ID, provider, configured model, token counts, usage availability, and stream completion state. They never include prompts, completions, credentials, or client-provided request IDs.
 - Anthropic `metadata.user_id` must be an opaque, non-identifying value; do not send names, email addresses, phone numbers, or other personal information in this field.
-- The HTTP client uses configurable connection and total request timeouts, defaulting to 10 and 90 seconds. Buffered upstream responses default to a 16 MiB cap. SSE frames are buffered for metering up to the configured limit, defaulting to 1 MiB each; an oversized frame terminates the stream with an error instead of being forwarded as a partial frame.
+- The HTTP client uses configurable connection and total request timeouts, defaulting to 10 and 90 seconds. Buffered upstream responses default to a 16 MiB cap. SSE frames are buffered for metering up to the configured limit, defaulting to 1 MiB each. Frames require an SSE blank-line terminator (`\n\n` or `\r\n\r\n`); oversized or unterminated frames terminate the stream with an error and are not forwarded.
 - Requests default to a 1 MiB body cap. Current chat validation limits requests to 100 messages and 32,000 bytes per text message.
 - `MAX_COMPLETION_TOKENS` is applied to both normal and streaming requests. It controls requested output tokens; it is not a request-rate or total-spend limit.
 - When adding provider support, confirm each provider's authentication, request fields, error behavior, streaming format, and limits. Do not assume every OpenAI-compatible endpoint implements every option identically. Document provider-specific limitations.
