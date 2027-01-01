@@ -23,11 +23,18 @@ pub enum ToolCallSupport {
     Unsupported,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompletionTokenMapping {
+    OpenAiEither,
+    MaxTokens,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct ProviderCapabilities {
     pub name: &'static str,
     pub supports_streaming: bool,
     pub tool_calls: ToolCallSupport,
+    pub completion_token_mapping: CompletionTokenMapping,
     pub unknown_option_policy: UnknownOptionPolicy,
     pub request_options: &'static [RequestOptionCapability],
 }
@@ -89,6 +96,7 @@ pub const OPENAI_CAPABILITIES: ProviderCapabilities = ProviderCapabilities {
     name: "openai",
     supports_streaming: true,
     tool_calls: ToolCallSupport::ForwardToProvider,
+    completion_token_mapping: CompletionTokenMapping::OpenAiEither,
     unknown_option_policy: UnknownOptionPolicy::ForwardToProvider,
     request_options: NO_EXPLICIT_OPTIONS,
 };
@@ -97,6 +105,7 @@ pub const GEMINI_CAPABILITIES: ProviderCapabilities = ProviderCapabilities {
     name: "gemini",
     supports_streaming: true,
     tool_calls: ToolCallSupport::ForwardToProvider,
+    completion_token_mapping: CompletionTokenMapping::MaxTokens,
     unknown_option_policy: UnknownOptionPolicy::ForwardToProvider,
     request_options: NO_EXPLICIT_OPTIONS,
 };
@@ -105,6 +114,7 @@ pub const ANTHROPIC_CAPABILITIES: ProviderCapabilities = ProviderCapabilities {
     name: "anthropic",
     supports_streaming: true,
     tool_calls: ToolCallSupport::Unsupported,
+    completion_token_mapping: CompletionTokenMapping::MaxTokens,
     unknown_option_policy: UnknownOptionPolicy::Reject,
     request_options: ANTHROPIC_REQUEST_OPTIONS,
 };
@@ -112,7 +122,8 @@ pub const ANTHROPIC_CAPABILITIES: ProviderCapabilities = ProviderCapabilities {
 #[cfg(test)]
 mod tests {
     use super::{
-        ANTHROPIC_CAPABILITIES, OPENAI_CAPABILITIES, RequestOptionBehavior, ToolCallSupport,
+        ANTHROPIC_CAPABILITIES, CompletionTokenMapping, GEMINI_CAPABILITIES, OPENAI_CAPABILITIES,
+        RequestOptionBehavior, ToolCallSupport,
     };
 
     #[test]
@@ -135,5 +146,21 @@ mod tests {
     #[test]
     fn compatible_provider_options_are_forwarded() {
         assert!(OPENAI_CAPABILITIES.allows_request_option("provider_option"));
+    }
+
+    #[test]
+    fn providers_declare_their_completion_token_mapping() {
+        assert_eq!(
+            OPENAI_CAPABILITIES.completion_token_mapping,
+            CompletionTokenMapping::OpenAiEither
+        );
+        assert_eq!(
+            GEMINI_CAPABILITIES.completion_token_mapping,
+            CompletionTokenMapping::MaxTokens
+        );
+        assert_eq!(
+            ANTHROPIC_CAPABILITIES.completion_token_mapping,
+            CompletionTokenMapping::MaxTokens
+        );
     }
 }

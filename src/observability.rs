@@ -149,41 +149,11 @@ pub fn meter_stream(
         }
 
         if !pending.is_empty() {
-            let metadata = inspect_sse_frame(&pending);
-            if let Some(id) = metadata.id.as_ref() {
-                completion_id.clone_from(id);
-            }
-            if let Some(stream_model) = metadata.model.as_ref() {
-                response_model.clone_from(stream_model);
-            }
-            if let Some(timestamp) = metadata.created {
-                created = timestamp;
-            }
-            if let Some(frame_usage) = metadata.usage {
-                usage = Some(frame_usage);
-            }
-            if metadata.done && !logged {
-                log_completion_usage(&request_id, provider, &model, usage, true);
+            if !logged {
+                log_completion_usage(&request_id, provider, &model, usage, false);
                 logged = true;
             }
-            if metadata.done {
-                if expose_usage
-                    && !usage_emitted
-                    && let Some(counts) = usage
-                {
-                    yield encode_usage_chunk(&completion_id, &response_model, created, counts)?;
-                    usage_emitted = true;
-                }
-                yield Bytes::from(pending);
-            } else if !metadata.usage_only {
-                let should_strip_usage = metadata.has_usage
-                    && (!expose_usage || metadata.usage_object);
-                if should_strip_usage {
-                    yield Bytes::from(strip_usage_field(&pending).unwrap_or(pending));
-                } else {
-                    yield Bytes::from(pending);
-                }
-            }
+            Err(unterminated_sse_frame_error())?;
         }
 
         if !logged {
@@ -200,6 +170,13 @@ fn oversized_sse_frame_error() -> std::io::Error {
     std::io::Error::new(
         std::io::ErrorKind::InvalidData,
         "upstream SSE frame exceeds the configured limit",
+    )
+}
+
+fn unterminated_sse_frame_error() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::UnexpectedEof,
+        "upstream SSE stream ended before an event frame terminator",
     )
 }
 
@@ -545,5 +522,42 @@ mod tests {
 
         assert!(output.is_empty());
         assert_eq!(error, Some(io::ErrorKind::InvalidData));
+    }
+
+    #[tokio::test]
+    async fn short_unterminated_sse_frame_errors_without_forwarding_bytes() {
+        let input = "data: {\"id\":\"chatcmpl-test\",\"model\":\"gpt-test\",\"choices\":[]}";
+        assert!(input.len() < DEFAULT_SSE_FRAME_LIMIT_BYTES);
+
+        let (output, error) = collect_result(meter_stream(
+            source_stream(input),
+            "req-test".to_owned(),
+            "openai",
+            "gpt-test".to_owned(),
+            false,
+            DEFAULT_SSE_FRAME_LIMIT_BYTES,
+        ))
+        .await;
+
+        assert!(output.is_empty());
+        assert_eq!(error, Some(io::ErrorKind::UnexpectedEof));
+    }
+
+    #[tokio::test]
+    async fn crlf_terminated_sse_frame_is_forwarded() {
+        let input =
+            "data: {\"id\":\"chatcmpl-test\",\"model\":\"gpt-test\",\"choices\":[]}\r\n\r\n";
+
+        let output = collect_text(meter_stream(
+            source_stream(input),
+            "req-test".to_owned(),
+            "openai",
+            "gpt-test".to_owned(),
+            false,
+            DEFAULT_SSE_FRAME_LIMIT_BYTES,
+        ))
+        .await;
+
+        assert_eq!(output, input);
     }
 }
