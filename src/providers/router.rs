@@ -12,7 +12,9 @@ use crate::{
     providers::{
         ProviderStream,
         anthropic::AnthropicProvider,
-        capabilities::{GEMINI_CAPABILITIES, OPENAI_CAPABILITIES, ProviderCapabilities},
+        capabilities::{
+            CompletionTokenMapping, GEMINI_CAPABILITIES, OPENAI_CAPABILITIES, ProviderCapabilities,
+        },
     },
 };
 
@@ -249,10 +251,10 @@ impl ProviderRouter {
             .as_object_mut()
             .ok_or_else(ApiError::upstream_error)?;
         object.insert("model".to_owned(), Value::String(provider.model.clone()));
-        object.remove("max_tokens");
-        object.insert(
-            "max_completion_tokens".to_owned(),
-            Value::from(completion_token_limit),
+        apply_completion_token_limit(
+            object,
+            provider.capabilities.completion_token_mapping,
+            completion_token_limit,
         );
         if streaming {
             let mut stream_options = object
@@ -291,6 +293,21 @@ impl ProviderRouter {
     }
 }
 
+fn apply_completion_token_limit(
+    object: &mut serde_json::Map<String, Value>,
+    mapping: CompletionTokenMapping,
+    limit: u32,
+) {
+    let parameter_name = match mapping {
+        CompletionTokenMapping::OpenAiEither if object.contains_key("max_tokens") => "max_tokens",
+        CompletionTokenMapping::OpenAiEither => "max_completion_tokens",
+        CompletionTokenMapping::MaxTokens => "max_tokens",
+    };
+    object.remove("max_tokens");
+    object.remove("max_completion_tokens");
+    object.insert(parameter_name.to_owned(), Value::from(limit));
+}
+
 fn map_transport_error(error: reqwest::Error) -> ApiError {
     if error.is_timeout() {
         ApiError::provider_timeout()
@@ -305,7 +322,10 @@ mod tests {
 
     use crate::config::{Config, RuntimeConfig};
 
-    use super::{ProviderRouter, SelectedProvider};
+    use super::{ProviderRouter, SelectedProvider, apply_completion_token_limit};
+    use crate::providers::capabilities::{
+        CompletionTokenMapping, GEMINI_CAPABILITIES, OPENAI_CAPABILITIES,
+    };
 
     fn configured_router() -> ProviderRouter {
         ProviderRouter::new(Config {
@@ -413,6 +433,65 @@ mod tests {
                     .expect("unconfigured provider should fail")
             ),
             StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+
+    #[test]
+    fn compatible_payload_uses_provider_completion_token_mapping() {
+        let mut openai_legacy_payload = serde_json::json!({
+            "max_tokens": 32,
+            "messages": []
+        });
+        apply_completion_token_limit(
+            openai_legacy_payload
+                .as_object_mut()
+                .expect("payload should be an object"),
+            OPENAI_CAPABILITIES.completion_token_mapping,
+            64,
+        );
+        assert_eq!(openai_legacy_payload["max_tokens"], 64);
+        assert!(openai_legacy_payload.get("max_completion_tokens").is_none());
+
+        let mut openai_modern_payload = serde_json::json!({
+            "max_completion_tokens": 48,
+            "messages": []
+        });
+        apply_completion_token_limit(
+            openai_modern_payload
+                .as_object_mut()
+                .expect("payload should be an object"),
+            OPENAI_CAPABILITIES.completion_token_mapping,
+            64,
+        );
+        assert_eq!(openai_modern_payload["max_completion_tokens"], 64);
+        assert!(openai_modern_payload.get("max_tokens").is_none());
+
+        let mut openai_default_payload = serde_json::json!({"messages": []});
+        apply_completion_token_limit(
+            openai_default_payload
+                .as_object_mut()
+                .expect("payload should be an object"),
+            OPENAI_CAPABILITIES.completion_token_mapping,
+            128,
+        );
+        assert_eq!(openai_default_payload["max_completion_tokens"], 128);
+
+        let mut gemini_payload = serde_json::json!({
+            "max_completion_tokens": 48,
+            "messages": []
+        });
+        apply_completion_token_limit(
+            gemini_payload
+                .as_object_mut()
+                .expect("payload should be an object"),
+            GEMINI_CAPABILITIES.completion_token_mapping,
+            96,
+        );
+        assert_eq!(gemini_payload["max_tokens"], 96);
+        assert!(gemini_payload.get("max_completion_tokens").is_none());
+        assert_eq!(
+            GEMINI_CAPABILITIES.completion_token_mapping,
+            CompletionTokenMapping::MaxTokens
         );
     }
 }
